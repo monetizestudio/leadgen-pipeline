@@ -511,3 +511,10 @@ def test_directory_listing_parse():
     assert got[0]["website"] == "https://winteriorsdecor.com" and got[0]["niche"] == "Interior Design"
     assert scrape.whatsapp_numbers(got[0]["osm_whatsapp"], "UAE") == ["971558545049"]
     assert directory.city_slug("Ras Al Khaimah") == "ras-al-khaimah" and directory.city_slug("Dubai Marina") == "dubai"
+
+
+def test_directory_name_clean():
+    from pipeline import directory
+    assert directory.clean_name("Risala Furniture and Interiors LLC Established: 2011 | More Info") == \
+        "Risala Furniture and Interiors LLC"
+    assert directory.clean_name("Modular Interiors LLC More Info") == "Modular Interiors LLC"

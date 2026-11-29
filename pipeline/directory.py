@@ -27,6 +27,11 @@ def city_slug(city):
     return city.lower().replace(" ", "-")
 
 
+def clean_name(raw):
+    """'Risala Furniture and Interiors LLC Established: 2011 | More Info' -> 'Risala Furniture and Interiors LLC'."""
+    return re.split(r"\s*(?:Established:|\|\s*More Info|More Info)", raw or "", maxsplit=1)[0].strip(" |")
+
+
 def parse_listings(html, niche):
     """Category page HTML -> businesses: name, own website, niche, mobile numbers from the listing."""
     soup = BeautifulSoup(html, "html.parser")
@@ -43,7 +48,7 @@ def parse_listings(html, niche):
             a = next((a for a in box.find_all("a", href=True)
                       if PROFILE_RE.match(a["href"]) and a.get_text(strip=True)), None)
             if a:
-                name = a.get_text(" ", strip=True)
+                name = clean_name(a.get_text(" ", strip=True))
                 break
         if not name or box is None:
             continue
