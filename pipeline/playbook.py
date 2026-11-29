@@ -108,6 +108,8 @@ Classify the new message into exactly one intent and write {first}'s reply. JSON
 - "summary": one short line, what they said.
 - "draft": the reply email body. Rules for every reply: warm, human, plain words, no fluff, no
   "I hope this finds you well", no exclamation marks, short paragraphs, sign off as "{first}".
+  Greet them by the same name our first email used (the "Hi ..." line above), never a different name
+  found on their website.
   Never invent prices, results, client names, guarantees, or facts that are not in the website text.
   Always end with the booking link (except not_interested, where draft is "").
   LINK RULES (a broken link once cost us a lead): write the booking link exactly as {link}, once, on its own
