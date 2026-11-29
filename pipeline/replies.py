@@ -33,7 +33,7 @@ import requests
 
 from email.utils import parsedate_to_datetime
 
-from . import links, ai, config, notion, notify, playbook, scrape
+from . import audit, links, ai, config, notion, notify, playbook, scrape
 
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 FREE_MAIL = {"gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com",
@@ -122,7 +122,13 @@ def is_auto_reply(msg, body):
     return bool(OOO_RE.search(msg.get("Subject", "") or "") or OOO_RE.search((body or "")[:600]))
 
 
-def save_draft(box, to, subject, body, in_reply_to):
+def _attach(msg, attachment):
+    if attachment:
+        name, data = attachment
+        msg.add_attachment(data, maintype="application", subtype="pdf", filename=name)
+
+
+def save_draft(box, to, subject, body, in_reply_to, attachment=None):
     msg = EmailMessage()
     msg["From"] = f"{config.SENDER_NAME} <{config.GMAIL_ADDRESS}>"
     msg["To"] = to
@@ -131,6 +137,7 @@ def save_draft(box, to, subject, body, in_reply_to):
         msg["In-Reply-To"] = in_reply_to
         msg["References"] = in_reply_to
     msg.set_content(body)
+    _attach(msg, attachment)
     box.append('"[Gmail]/Drafts"', r"(\Draft)", imaplib.Time2Internaldate(time.time()), msg.as_bytes())
 
 
@@ -140,7 +147,7 @@ def _smtp():
     return s
 
 
-def send_reply(to, subject, body, in_reply_to=None):
+def send_reply(to, subject, body, in_reply_to=None, attachment=None):
     msg = EmailMessage()
     msg["From"] = f"{config.SENDER_NAME} <{config.GMAIL_ADDRESS}>"
     msg["To"] = to
@@ -149,6 +156,7 @@ def send_reply(to, subject, body, in_reply_to=None):
         msg["In-Reply-To"] = in_reply_to
         msg["References"] = in_reply_to
     msg.set_content(body)
+    _attach(msg, attachment)
     with _smtp() as s:
         s.send_message(msg)
 
@@ -352,6 +360,16 @@ def handle_reply(box, page, msg, sender, body, counts):
         return True
 
     draft = (res.get("draft") or "").strip()
+    attachment, audit_note = None, ""
+    if intent == "wants_audit":
+        # the PDF audit of their website + Instagram (what our first email offers); the in-email audit the
+        # classifier wrote stays as the fallback if the PDF can't be made
+        try:
+            email_body, pdf, fname, audit_note = audit.make(page)
+            draft, attachment = email_body, (fname, pdf)
+        except Exception as e:
+            audit_note = f"PDF audit failed ({config.redact(e)[:80]}), sent the audit in the email instead"
+            print(f"[replies] {name}: {audit_note}")
     issues = []
     if draft:
         draft, issues = ready(draft, {BOOKING_LINK})   # AI drafts may only carry the booking link
@@ -363,7 +381,9 @@ def handle_reply(box, page, msg, sender, body, counts):
             and auto_n < playbook.MAX_AUTO_REPLIES)
     if safe:
         try:
-            send_reply(sender, subject, draft, msg.get("Message-ID"))
+            send_reply(sender, subject, draft, msg.get("Message-ID"), attachment)
+            if attachment:
+                draft = f"{draft}\n[attached {attachment[0]}; {audit_note}]"
             props = {**base, "Status": notion.select(step["status"]), "Last touch": notion.date(),
                      "Auto replies": {"number": auto_n + 1}, "Nudges": {"number": 0},
                      "Next follow-up": notion.date(dt.date.today() + dt.timedelta(days=step["days"])),
@@ -383,7 +403,7 @@ def handle_reply(box, page, msg, sender, body, counts):
     notion.update_page(page["id"], {**base, "Status": notion.select("Replied"), "Last touch": notion.date()})
     try:
         if draft:
-            save_draft(box, sender, subject, draft, msg.get("Message-ID"))
+            save_draft(box, sender, subject, draft, msg.get("Message-ID"), attachment)
         note = "Draft is in the outreach Gmail > Drafts." if draft else "Reply from the outreach Gmail."
     except Exception:
         note = "Reply from the outreach Gmail."

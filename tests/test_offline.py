@@ -554,3 +554,36 @@ def test_warmup_cap_steps(monkeypatch):
     assert config.warmup_cap(dt.date(2026, 12, 28)) is None
     monkeypatch.setenv("EMAIL_WARMUP_START", "off")
     assert config.warmup_cap(dt.date(2026, 11, 30)) is None
+
+
+def test_pdf_audit_parts():
+    import datetime as dt
+    from pipeline import audit
+    assert audit.instagram_handle('<a href="https://www.instagram.com/p/xyz">x</a> '
+                                  '<a href="https://instagram.com/clamroc_constructions/">ig</a>') == "clamroc_constructions"
+    assert audit.instagram_handle("no links here") == ""
+    og = '<meta property="og:description" content="1,234 Followers, 56 Following, 78 Posts - See Instagram photos">'
+    assert audit.parse_og(og) == {"followers": 1234, "posts": 78}
+    data = {"data": {"user": {"edge_followed_by": {"count": 900}, "biography": "Builders",
+            "edge_owner_to_timeline_media": {"count": 40, "edges": [
+                {"node": {"is_video": False, "taken_at_timestamp": 1795000000, "edge_liked_by": {"count": 10}}},
+                {"node": {"is_video": True, "taken_at_timestamp": 1794000000, "edge_liked_by": {"count": 30}}}]}}}}
+    prof = audit.parse_profile_json(data, today=dt.date(2026, 11, 29))
+    facts = audit.instagram_facts("clamroc", prof)
+    assert "Followers: 900" in facts and "1 are videos/Reels and 1 are photos" in facts and "Average likes" in facts
+    assert "could not be loaded" in audit.instagram_facts("clamroc", None)
+    pdf = audit.build_pdf("CLAMROC Constructions", "https://clamroc.com.au", "clamroc", {
+        "summary": "Great work, shown as photos.", "website_working": ["Awards shown"], "website_gaps": ["No video"],
+        "instagram_working": [], "instagram_gaps": ["Few Reels"], "plan": ["a", "b", "c"]})
+    assert pdf.startswith(b"%PDF") and len(pdf) > 1500
+    assert audit.filename("CLAMROC Constructions") == "CLAMROC-Constructions-website-instagram-audit.pdf"
+
+
+def test_first_email_offers_pdf_audit_and_old_video_offer_is_refreshed():
+    f = messages.fields("Arc Studio", "Sam", "Interior Design", "London", "Saw the loft.")
+    _, body = messages.first_email(f, "Interior Design")
+    assert "PDF audit" in body and "website and Instagram" in body and "video audit" not in body
+    old = ("Hi Sam,\n\nSaw the loft.\n\nMost interior design firms I look at post great work as still photos.\n\n"
+           "Would it help if I recorded a 2-minute video audit of Arc Studio's Instagram, showing what I'd change?")
+    _, new = messages.refresh_first("Arc Studio's project videos", old, "Arc Studio", "Sam", "Interior Design", "London")
+    assert "PDF audit" in new and new.startswith("Hi Sam,\n\nSaw the loft.")
