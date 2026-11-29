@@ -26,6 +26,15 @@ BROWSER = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
                          "Chrome/126.0 Safari/537.36", "Accept-Language": "en-GB,en;q=0.9"}
 
 
+def no_instagram_line(handle):
+    if not handle:
+        return ("Your website doesn't link to an Instagram profile, so visitors who want to see more of your "
+                "work have nowhere to go. A linked profile with short project videos fixes that.")
+    return (f"Instagram didn't let us load @{handle} automatically, so I haven't judged the feed itself. "
+            "On the call I'll go through it with you: how often you post, how many posts are Reels, and what "
+            "gets the most engagement.")
+
+
 def booking_link():
     return os.environ.get("BOOKING_LINK", "").strip().rstrip(links.TRAIL)
 
@@ -108,16 +117,19 @@ def parse_profile_json(data, today=None):
 
 def instagram_profile(handle):
     """Public numbers for one profile, or None if Instagram won't show them to a logged-out visitor."""
-    try:
-        r = requests.get("https://i.instagram.com/api/v1/users/web_profile_info/",
-                         params={"username": handle}, timeout=20,
-                         headers={**BROWSER, "x-ig-app-id": "936619743392459"})
-        if r.status_code == 200:
-            prof = parse_profile_json(r.json())
-            if prof:
-                return prof
-    except (requests.RequestException, ValueError):
-        pass
+    for host in ("https://i.instagram.com", "https://www.instagram.com"):
+        try:
+            r = requests.get(f"{host}/api/v1/users/web_profile_info/",
+                             params={"username": handle}, timeout=20,
+                             headers={**BROWSER, "x-ig-app-id": "936619743392459",
+                                      "Referer": f"https://www.instagram.com/{handle}/"})
+            print(f"[audit] instagram {host[8:]}: HTTP {r.status_code}")
+            if r.status_code == 200:
+                prof = parse_profile_json(r.json())
+                if prof:
+                    return prof
+        except (requests.RequestException, ValueError):
+            pass
     try:
         r = requests.get(f"https://www.instagram.com/{handle}/", headers=BROWSER, timeout=20)
         if r.status_code == 200:
@@ -280,6 +292,10 @@ def make(page):
     ig_text = instagram_facts(handle, prof)
     print(f"[audit] {company}: instagram @{handle or '-'}, numbers {'yes' if prof else 'no'}")
     res = write_audit(page, site_text, ig_text, _greet(page))
+    if not prof:
+        # nothing read from Instagram: never let the AI guess what the feed looks like
+        res["instagram_working"] = []
+        res["instagram_gaps"] = [no_instagram_line(handle)]
     pdf = build_pdf(company, site, handle, res)
     note = f"Instagram @{handle}: {'numbers read' if prof else 'numbers not available'}" if handle \
         else "No Instagram linked on their site"

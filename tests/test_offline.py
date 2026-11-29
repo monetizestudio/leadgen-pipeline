@@ -587,3 +587,16 @@ def test_first_email_offers_pdf_audit_and_old_video_offer_is_refreshed():
            "Would it help if I recorded a 2-minute video audit of Arc Studio's Instagram, showing what I'd change?")
     _, new = messages.refresh_first("Arc Studio's project videos", old, "Arc Studio", "Sam", "Interior Design", "London")
     assert "PDF audit" in new and new.startswith("Hi Sam,\n\nSaw the loft.")
+
+
+def test_pdf_audit_never_guesses_instagram(monkeypatch):
+    from pipeline import audit
+    page = {"properties": {"Website": {"url": "https://x.com"}}}
+    monkeypatch.setattr(audit.notion, "read", lambda p, k: {"Business": "X Co", "Message": "Hi Tony, hi"}.get(k, ""))
+    monkeypatch.setattr(audit.scrape, "fetch_site", lambda s: {"text": "site"})
+    monkeypatch.setattr(audit, "find_instagram", lambda s: "xco")
+    monkeypatch.setattr(audit, "instagram_profile", lambda h: None)
+    monkeypatch.setattr(audit, "write_audit", lambda *a: {"email": "Hi", "plan": ["a"], "summary": "s",
+                        "instagram_working": ["invented"], "instagram_gaps": ["no Reels in feed"]})
+    email, pdf, name, note = audit.make(page)
+    assert pdf.startswith(b"%PDF") and "not available" in note
