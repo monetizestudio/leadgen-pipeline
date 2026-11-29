@@ -42,6 +42,31 @@ CITY_CHUNK = 60               # businesses checked in one city before giving the
 DAILY_EMAIL_CAP = 300         # safety ceiling: all emails per day incl. follow-ups
 MAX_FOLLOWUPS_PER_RUN = 50    # follow-ups are sent on top of the 25 new emails
 SEND_DELAY_SEC = (60, 120)    # random pause between emails: 1-2 minutes
+
+# ---------- Email warm-up (deliverability, 29 Nov 2026) ----------
+# Test emails landed in Gmail spam after the outreach Gmail jumped from 20 to ~100 cold emails a day
+# (plus follow-ups) within a week of being created. While WARMUP_START is set, each region may send at
+# most this many emails a day (first emails + follow-ups together), stepping up every week. WhatsApp
+# leads are not affected and still count toward the region's 25. WARMUP_START = None turns it off.
+# Override without a code change: env EMAIL_WARMUP_START=YYYY-MM-DD (or "off").
+WARMUP_START = None
+WARMUP_STEPS = [(7, 5), (14, 10), (21, 15), (28, 20)]   # (days since start, emails per region per day)
+WARMUP_FOLLOWUP_SHARE = 0.5   # during warm-up, follow-ups use at most half of a region's daily emails
+
+
+def warmup_cap(today):
+    """Emails (first + follow-ups) one region may send today, or None when there is no warm-up cap."""
+    import datetime as _dt
+    start = os.environ.get("EMAIL_WARMUP_START", "").strip() or WARMUP_START
+    if not start or str(start).lower() == "off":
+        return None
+    day = (today - _dt.date.fromisoformat(str(start))).days
+    if day < 0:
+        return None
+    for until, cap in WARMUP_STEPS:
+        if day < until:
+            return cap
+    return None
 GEMINI_DELAY_SEC = 7          # pause between AI calls (free tier rate limit)
 
 # ---------- Countries and cities (rotated each night) ----------
@@ -165,33 +190,39 @@ NICHE_WORD = {
 # ---------- Messages ----------
 OPT_OUT = "Not relevant? Just reply 'no' and I won't follow up."
 
+# Deliverability rewrite (29 Nov 2026): test emails landed in Gmail spam. Copy is shorter and plainer:
+# no "free", no "Quick idea for" subject, no ad-speak ("algorithm", "left on the table", "consultation
+# requests"). Queued leads written with the old copy are re-written at send time (messages.refresh_first).
 EMAIL_SUBJECT = {
     "design": "{company_pos} project videos",
-    "realestate": "Quick idea for {company_pos} listings",
+    "realestate": "{company_pos} listings",
 }
 
 EMAIL_1 = {
     "design": (
         "Hi {first_name},\n\n{observation}\n\n"
-        "Most {niche} businesses we look at have great work but post it as still photos, and Meta's "
-        "algorithm now pushes video far harder. That's usually where enquiries are being left on the table.\n\n"
-        "I run Monetize Studio. We make cinematic project videos (walkthroughs, before/after reveals) and run "
-        "Meta ads that turn them into consultation requests.\n\n"
-        "Can I send you a free 2-minute video audit of {company_pos} Instagram? You'll see exactly what I'd change.\n\n"
+        "Most {niche} firms I look at post great work as still photos, while Instagram and Facebook now "
+        "show short videos to far more people.\n\n"
+        "I run Monetize Studio. We turn finished projects into short walkthrough and before/after videos "
+        "and get them in front of homeowners nearby.\n\n"
+        "Would it help if I recorded a 2-minute video audit of {company_pos} Instagram, showing what I'd change?\n\n"
         "{sender}\nMonetize Studio"
     ),
     "realestate": (
         "Hi {first_name},\n\n{observation}\n\n"
-        "Agents getting the most buyer enquiries right now are running short property-tour videos as Meta lead "
-        "ads, so the right buyers in {city} see the listing, not just followers.\n\n"
-        "I run Monetize Studio. We make those tour videos and run the ads end to end.\n\n"
-        "Want a free 2-minute audit of how {company_pos} listings come across on Instagram and Facebook?\n\n"
+        "The agents getting the most buyer enquiries in {city} right now post short property-tour videos "
+        "and show them to local buyers, not just their followers.\n\n"
+        "I run Monetize Studio. We shoot those tours and handle the promotion end to end.\n\n"
+        "Would a 2-minute audit of how {company_pos} listings come across on Instagram and Facebook be useful?\n\n"
         "{sender}\nMonetize Studio"
     ),
 }
 
-EMAIL_2 = ("Hi {first_name}, following up on my note below. Still happy to put that free audit together for "
-           "{company}. Just reply \"yes\" and I'll send it within a day.\n\n{sender}")
+# Markers of the pre-29-Nov copy, so queued leads still carrying it get the new copy when they are sent.
+OLD_COPY_MARKERS = ("Meta's algorithm now pushes video", "Agents getting the most buyer enquiries right now")
+
+EMAIL_2 = ("Hi {first_name}, just checking my note below reached you. Happy to put that audit together for "
+           "{company} if it's useful. Just reply \"yes\" and I'll send it within a day.\n\n{sender}")
 EMAIL_3 = ("Hi {first_name}, last note from me. If marketing isn't a priority right now, no problem at all. "
            "If it becomes one, I'm a reply away.\n\n{sender}")
 

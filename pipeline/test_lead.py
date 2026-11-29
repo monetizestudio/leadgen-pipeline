@@ -8,7 +8,7 @@ Usage: python -m pipeline.test_lead <notion page id>
 """
 import sys
 
-from . import config, notion, send
+from . import config, messages, notion, send
 
 
 def run(page_id):
@@ -18,11 +18,15 @@ def run(page_id):
     to = page["properties"]["Email"]["email"]
     mailer = send.Mailer()
     try:
-        mailer.send(to, notion.read(page, "Subject"), notion.read(page, "Message"))
+        subject, body = messages.refresh_first(
+            notion.read(page, "Subject"), notion.read(page, "Message"), notion.read(page, "Business"),
+            notion.read(page, "First name"), notion.read(page, "Niche"), notion.read(page, "City"))
+        mailer.send(to, subject, body)
     finally:
         mailer.close()
     today = config.region_today(config.region_of(notion.read(page, "Country")) or "uk")
     notion.update_page(page["id"], {"Status": notion.select("Contacted"), "Touches": {"number": 1},
+                                    "Subject": notion.text(subject), "Message": notion.text(body),
                                     "Date contacted": notion.date(today), "Last touch": notion.date(today)})
     print(f"Test email sent to {to}")
 
