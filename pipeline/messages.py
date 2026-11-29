@@ -4,6 +4,13 @@ import re
 from . import config
 
 
+def display_name(name):
+    """English-only name for an English email: 'Alrasikhoon Real Estate الراسخون للعقارات' -> 'Alrasikhoon Real Estate'."""
+    name = (name or "").strip()
+    latin = re.sub(r"\s+", " ", re.sub(r"[^\x00-\u024f]+", " ", name)).strip(" -|,")
+    return latin if re.search(r"[A-Za-z]", latin) else name
+
+
 def possessive(name):
     """CLAMROC Constructions -> CLAMROC Constructions' (not Constructions's)."""
     name = (name or "").strip()
@@ -15,6 +22,7 @@ def kind(niche):
 
 
 def fields(company, first_name, niche, city, observation):
+    company = display_name(company)
     return {
         "company": company,
         "company_pos": possessive(company),

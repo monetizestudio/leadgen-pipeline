@@ -492,3 +492,9 @@ def test_landline_only_lead_goes_to_email():
     nums = scrape.whatsapp_numbers(["97142322228", "9718005454"], "UAE")
     props, ch = find.build_props(lead, res, {"emails": ["a@arc.ae"], "whatsapp": nums})
     assert ch == "Email" and "WhatsApp" not in props
+
+
+def test_mixed_script_names_use_english_part():
+    assert messages.display_name("Alrasikhoon Real Estate الراسخون للعقارات") == "Alrasikhoon Real Estate"
+    assert messages.display_name("الراسخون") == "الراسخون"
+    assert messages.display_name("Café Déco") == "Café Déco"
