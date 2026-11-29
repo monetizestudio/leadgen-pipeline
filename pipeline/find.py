@@ -12,7 +12,7 @@ import datetime as dt
 import time
 import traceback
 
-from . import ai, config, messages, notion, notify, scrape, send
+from . import ai, config, directory, messages, notion, notify, scrape, send
 
 
 def region_cities(region, day=None):
@@ -115,16 +115,20 @@ class Region:
                 self.cities = region_cities(self.name)
             country, city, (lat, lon) = self.cities.pop(0)
             first_pass = self.passes[0] == config.SEARCH_RADIUS_M
-            try:
-                found = scrape.overpass_businesses(lat, lon, self.passes[0], country)
-            except Exception as e:  # one city failing shouldn't stop the night
-                self.errors.append(f"{city}: {config.redact(e)[:120]}")
-                print(f"map search failed: {self.errors[-1]}")
-                found = []
-            web = web_search(country, city) if first_pass else []
+            found = []
+            if first_pass and "directory" in config.SOURCES:   # dedicated directory first (UAE: Yellow Pages)
+                found = directory.businesses(country, city)
+                self.c["directory"] = self.c.get("directory", 0) + len(found)
+            if "map" in config.SOURCES:
+                try:
+                    found += scrape.overpass_businesses(lat, lon, self.passes[0], country)
+                except Exception as e:  # one city failing shouldn't stop the night
+                    self.errors.append(f"{city}: {config.redact(e)[:120]}")
+                    print(f"map search failed: {self.errors[-1]}")
+            web = web_search(country, city) if first_pass and "web" in config.SOURCES else []
             self.c["web"] = self.c.get("web", 0) + len(web)
-            have = {b["website"] for b in found}
-            found += [b for b in web if b["website"] not in have]
+            have = set()
+            found = [b for b in found + web if not (b["website"] in have or have.add(b["website"]))]
             if not found:
                 continue
             fresh = [b for b in found if b["website"] not in seen]
@@ -140,7 +144,7 @@ class Region:
         rej = ", ".join(f"{k} {v}" for k, v in sorted(self.rejects.items(), key=lambda x: -x[1])) or "none"
         s = (f"{self.name.upper()}: {c['email'] + c['whatsapp']}/{self.need} leads ({c['whatsapp']} WhatsApp, {c['email']} email). "
              f"{c['cities']} cities > {c['found']} businesses > {c['checked']} checked > "
-             f"{c['had_contact']} had contact ({c.get('web', 0)} businesses came from web search). Rejected: {rej}; no contact {c['no_contact']}, "
+             f"{c['had_contact']} had contact ({c.get('directory', 0)} from the directory, {c.get('web', 0)} from web search). Rejected: {rej}; no contact {c['no_contact']}, "
              f"thin {c['thin']}, already in Leads {c['duplicate']}.")
         if self.errors:
             s += f" Cities failed: {len(self.errors)} (e.g. {self.errors[0]})"

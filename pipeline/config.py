@@ -123,6 +123,23 @@ WEB_SEARCH = {
         ("home renovation contractor", "Remodeling"),
     ],
 }
+# Dedicated UAE directory (29 Nov 2026): Yellow Pages UAE category pages, checked BEFORE the map and Google
+# search. Format: country -> [(category slug on yellowpages-uae.com/uae/<city>/<slug>, Notion niche), ...]
+DIRECTORY_CATEGORIES = {
+    "UAE": [
+        ("interior-decorators-and-designers", "Interior Design"),
+        ("interior-designers-and-consultants", "Interior Design"),
+        ("interior-fitouts", "Interior Design"),
+        ("fitout-contractors", "Interior Design"),
+        ("kitchens", "Kitchen & Bath"),
+        ("villa-renovation", "Remodeling"),
+        ("architects", "Architecture"),
+        ("real-estate", "Real Estate"),
+    ],
+}
+# "web" (Gemini Google Search) is OFF: the free Gemini key returns HTTP 429 for search grounding (29 Nov test),
+# and each failed search cost ~2 min. Add "web" back only with a key that has search quota.
+SOURCES = [s.strip() for s in (os.environ.get("FIND_SOURCES") or "directory,map").split(",") if s.strip()]
 WEB_SEARCH_PER_CITY = 3        # search terms per city per night (each is one free Gemini call)
 WEB_SEARCH_RESULTS = 15        # businesses asked for per search
 
