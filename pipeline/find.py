@@ -160,6 +160,8 @@ def check_one(reg, country, city, biz, seen):
     if country in config.MOBILE_AS_WHATSAPP:  # UAE: the map listing's mobile number is almost always WhatsApp
         extra = [n for n in biz.get("osm_whatsapp", []) if n not in site["whatsapp"]]
         site["whatsapp"] = site["whatsapp"] + extra
+    # only real mobiles in E.164 for this country; landlines / toll-free / wrong-country numbers -> email
+    site["whatsapp"] = scrape.whatsapp_numbers(site["whatsapp"], country)
     email = site["emails"][0] if site["emails"] else ""
     if notion.lead_exists(lead["website"], email):
         c["duplicate"] += 1      # already in Leads: never contact twice

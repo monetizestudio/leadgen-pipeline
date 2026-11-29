@@ -469,3 +469,26 @@ def test_web_search_parsing_and_rotation():
     b = find.search_terms("UAE", "Dubai", d.date(2026, 11, 30))
     assert len(a) == config.WEB_SEARCH_PER_CITY and a != b
     assert find.search_terms("UK", "London") == []
+
+
+def test_whatsapp_numbers_e164_mobiles_only():
+    w = scrape.whatsapp_number
+    assert w("+9297641733", "US") == "19297641733"          # 29 Nov batch: missing +1
+    assert w("+7863763586", "US") == "17863763586"
+    assert w("+9718005454", "UAE") is None                  # UAE toll-free
+    assert w("+97142322228", "UAE") is None                 # Dubai landline
+    assert w("050 123 4567", "UAE") == "971501234567"
+    assert w("07700 900123", "UK") == "447700900123"
+    assert w("+44 20 7123 4567", "UK") is None              # London landline
+    assert w("0412 345 678", "Australia") == "61412345678"
+    assert w("07 5575 2149", "Australia") is None           # Gold Coast landline
+    assert w("1-800-555-1234", "US") is None                # US toll-free
+    assert scrape.whatsapp_numbers(["9297641733", "19297641733", "97142322228"], "US") == ["19297641733"]
+
+
+def test_landline_only_lead_goes_to_email():
+    lead = {"name": "Arc", "website": "https://arc.ae", "niche": "Architecture", "city": "Dubai", "country": "UAE"}
+    res = {"fit_score": 8, "fit_notes": "n", "first_name": "", "observation": "Saw the villa."}
+    nums = scrape.whatsapp_numbers(["97142322228", "9718005454"], "UAE")
+    props, ch = find.build_props(lead, res, {"emails": ["a@arc.ae"], "whatsapp": nums})
+    assert ch == "Email" and "WhatsApp" not in props
