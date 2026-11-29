@@ -8,12 +8,15 @@ WhatsApp leads are left as Queued for the WhatsApp bulk sender (Leads > Channel 
 """
 import argparse
 import datetime as dt
+import html
+import imaplib
 import random
 import smtplib
 import time
 import traceback
 from email.message import EmailMessage
-from email.utils import make_msgid
+
+import requests
 
 from . import config, messages, notion, notify, scrape
 
@@ -22,14 +25,93 @@ def _countries_filter(countries):
     return {"or": [{"property": "Country", "select": {"equals": c}} for c in countries]}
 
 
-def _send(smtp, to, subject, body):
+def build(to, subject, body, in_reply_to=None):
+    """One email shaped like a normal Gmail message (deliverability, 29 Nov 2026):
+    plain text + a matching simple HTML part (what Gmail itself sends), a List-Unsubscribe header
+    (mailto, answered by the reply check as "not interested"), and Gmail's own Message-ID (we no longer
+    invent one). A follow-up is a real reply in the same thread (In-Reply-To/References), never a bare
+    "Re:" on a new thread, which filters treat as a fake reply."""
+    text = body + messages.footer()
     msg = EmailMessage()
     msg["From"] = f"{config.SENDER_NAME} <{config.GMAIL_ADDRESS}>"
     msg["To"] = to
     msg["Subject"] = subject
-    msg["Message-ID"] = make_msgid(domain=config.GMAIL_ADDRESS.split("@")[-1])
-    msg.set_content(body + messages.footer())
-    smtp.send_message(msg)
+    msg["List-Unsubscribe"] = f"<mailto:{config.GMAIL_ADDRESS}?subject=unsubscribe>"
+    if in_reply_to:
+        msg["In-Reply-To"] = in_reply_to
+        msg["References"] = in_reply_to
+    msg.set_content(text)
+    paras = "".join(f"<div>{html.escape(line) or '<br>'}</div>" for line in text.split("\n"))
+    msg.add_alternative(f'<div dir="ltr">{paras}</div>', subtype="html")
+    return msg
+
+
+def _send(smtp, to, subject, body, in_reply_to=None):
+    smtp.send_message(build(to, subject, body, in_reply_to))
+
+
+_mx_cache = {}
+
+
+def has_mail_server(address):
+    """False only when DNS clearly says the domain can't receive email (no MX and no A record).
+    Bounces hurt the sender's reputation, so these are skipped. Any DNS trouble -> True (send as before)."""
+    domain = address.rsplit("@", 1)[-1].lower()
+    if domain in _mx_cache:
+        return _mx_cache[domain]
+    ok = True
+    try:
+        for rtype in ("MX", "A"):
+            r = requests.get("https://dns.google/resolve", params={"name": domain, "type": rtype}, timeout=10)
+            data = r.json()
+            if data.get("Status") == 3:          # NXDOMAIN: the domain does not exist
+                ok = False
+                break
+            if any(a.get("type") in (15, 1) for a in data.get("Answer", [])):
+                ok = True
+                break
+            ok = False
+    except Exception:
+        ok = True
+    _mx_cache[domain] = ok
+    return ok
+
+
+class SentFolder:
+    """Finds the Message-ID of our first email to a lead in Gmail's Sent Mail, so follow-ups thread."""
+
+    def __init__(self):
+        self.box = None
+
+    def first_message_id(self, to, subject):
+        try:
+            if self.box is None:
+                self.box = imaplib.IMAP4_SSL("imap.gmail.com")
+                self.box.login(config.GMAIL_ADDRESS, config.GMAIL_APP_PASSWORD)
+                self.box.select('"[Gmail]/Sent Mail"', readonly=True)
+            _, ids = self.box.search(None, "TO", f'"{to}"')
+            for mid in ids[0].split():                     # oldest first: the first email
+                _, data = self.box.fetch(mid, "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID SUBJECT)])")
+                head = data[0][1].decode("utf-8", "ignore")
+                got = {}
+                for line in head.replace("\r\n ", " ").splitlines():
+                    if ":" in line:
+                        k, v = line.split(":", 1)
+                        got[k.strip().lower()] = v.strip()
+                if got.get("message-id") and not got.get("subject", "").lower().startswith("re:"):
+                    return got["message-id"]
+        except Exception as e:
+            print(f"[send] Sent Mail lookup failed ({config.redact(e)[:80]}), follow-up goes unthreaded")
+            self.close()
+        return None
+
+    def close(self):
+        if self.box is not None:
+            try:
+                self.box.logout()
+            except Exception:
+                pass
+            self.box = None
 
 
 def _due(page, touch, today):
@@ -85,12 +167,12 @@ class Mailer:
         self.close()
         self.smtp = self._connect()
 
-    def send(self, to, subject, body):
+    def send(self, to, subject, body, in_reply_to=None):
         if self.smtp is None:
             self._fresh()
         for attempt in range(3):
             try:
-                return _send(self.smtp, to, subject, body)
+                return _send(self.smtp, to, subject, body, in_reply_to)
             except smtplib.SMTPRecipientsRefused:
                 raise
             except Exception as e:
@@ -180,6 +262,14 @@ def plan(region, today, max_new=None, goal=None):
     return followups[:config.MAX_FOLLOWUPS_PER_RUN], whatsapp, queued, done_today, owed
 
 
+def emails_sent_today(region, today):
+    """First emails + follow-ups this region already sent today (both set Last touch to today)."""
+    return len(notion.query(config.LEADS_DB, {"and": [
+        _countries_filter(config.REGIONS[region]),
+        {"property": "Channel", "select": {"equals": "Email"}},
+        {"property": "Last touch", "date": {"equals": today.isoformat()}}]}))
+
+
 def _address(page):
     raw = page["properties"]["Email"]["email"] or ""
     clean = scrape.clean_emails([raw])
@@ -199,6 +289,16 @@ def run(region, max_new=None):
         notion.update_page(page["id"], {"Outreach day": notion.date(today)})
     wa_saved = len(whatsapp)
     email_owed = owed - wa_saved
+    cap = config.warmup_cap(today)
+    capped = ""
+    if cap is not None:
+        # warm-up: first emails + follow-ups together stay under today's cap (counting earlier runs today)
+        left = max(0, cap - emails_sent_today(region, today))
+        fu_room = min(len(followups), int(left * config.WARMUP_FOLLOWUP_SHARE))
+        if len(followups) > fu_room or email_owed > left - fu_room:
+            capped = f"Warm-up cap {cap} emails/region/day (started {config.WARMUP_START or 'env'})"
+        followups = followups[:fu_room]
+        email_owed = min(email_owed, left - fu_room)
     to_email = min(email_owed, len(queued))
     notify.fyi(f"🚀 {region.upper()} outreach started",
                 f"{wa_saved} WhatsApp leads saved for Sunday, now sending {to_email} emails "
@@ -208,6 +308,7 @@ def run(region, max_new=None):
     sent_new, sent_fu, skipped, errors = 0, 0, 0, []
     paused = ""
     mailer = Mailer()
+    sent_box = SentFolder()
     try:
         def limit_hit(err):
             return config.redact(err)[:200] if is_limit(err) else ""
@@ -216,9 +317,11 @@ def run(region, max_new=None):
             to = _address(page)
             if not to:
                 continue
+            first_id = sent_box.first_message_id(to, notion.read(page, "Subject"))
+            subject = notion.read(page, "Subject")
+            subject = ("Re: " + subject) if first_id else subject   # no fake "Re:" without a real thread
             try:
-                mailer.send(to, "Re: " + notion.read(page, "Subject"),
-                            messages.followup_email(_fields(page), touch))
+                mailer.send(to, subject, messages.followup_email(_fields(page), touch), first_id)
                 notion.update_page(page["id"], {"Touches": {"number": touch}, "Last touch": notion.date(today)})
                 sent_fu += 1
             except Exception as e:  # keep going, one bad address shouldn't stop the run
@@ -232,15 +335,20 @@ def run(region, max_new=None):
             if sent_new >= email_owed:
                 break
             to = _address(page)
-            if not to:
-                notion.update_page(page["id"], {"Status": notion.select("Bounced"),
-                                                "Reply": notion.text("Not a usable email address")})
+            if not to or not has_mail_server(to):
+                why = "Not a usable email address" if not to else "Email domain has no mail server"
+                notion.update_page(page["id"], {"Status": notion.select("Bounced"), "Reply": notion.text(why)})
                 skipped += 1
                 continue
+            subject, body = messages.refresh_first(
+                notion.read(page, "Subject"), notion.read(page, "Message"), notion.read(page, "Business"),
+                notion.read(page, "First name"), notion.read(page, "Niche"), notion.read(page, "City"))
             try:
-                mailer.send(to, notion.read(page, "Subject"), notion.read(page, "Message"))
+                mailer.send(to, subject, body)
                 notion.update_page(page["id"], {
                     "Email": {"email": to},
+                    "Subject": notion.text(subject),
+                    "Message": notion.text(body),
                     "Status": notion.select("Contacted"),
                     "Touches": {"number": 1},
                     "Date contacted": notion.date(today),
@@ -260,19 +368,22 @@ def run(region, max_new=None):
             time.sleep(random.randint(*config.SEND_DELAY_SEC))
     finally:
         mailer.close()
+        sent_box.close()
 
     wa_waiting = len(notion.query(config.LEADS_DB, {"and": [
         _countries_filter(config.REGIONS[region]),
         {"property": "Channel", "select": {"equals": "WhatsApp"}},
         {"property": "Status", "select": {"equals": "Queued"}}]}))
     total_new = sent_before + wa_saved + sent_new
-    short = total_new < goal and max_new is None
+    short = total_new < goal and max_new is None and not capped
     result = "Failed" if paused else ("Partial" if short or errors else "Done")
     notes = (f"{region.upper()}: {total_new}/{goal} contacted today. This run: {wa_saved} WhatsApp saved, "
              f"{sent_new} first emails, {sent_fu} follow-ups. {wa_waiting} WhatsApp leads waiting for Sunday. "
              f"Bad addresses skipped: {skipped}. Errors: {len(errors)}. Reconnects: {mailer.reconnects}")
     if extra:
         notes += f". Goal includes {extra} extra covering UAE's shortfall"
+    if capped:
+        notes += f". {capped}: held back to protect inbox placement, not a failure"
     if short and not paused:
         notes += f". SHORT: ran out of queued {region.upper()} leads."
     if errors:

@@ -518,3 +518,39 @@ def test_directory_name_clean():
     assert directory.clean_name("Risala Furniture and Interiors LLC Established: 2011 | More Info") == \
         "Risala Furniture and Interiors LLC"
     assert directory.clean_name("Modular Interiors LLC More Info") == "Modular Interiors LLC"
+
+
+def test_deliverability_message_shape():
+    from pipeline import send
+    msg = send.build("a@b.com", "X's project videos", "Hi there,\n\nLine <one>.", "<abc@mail.gmail.com>")
+    assert msg.is_multipart() and msg.get_content_type() == "multipart/alternative"
+    assert msg["List-Unsubscribe"].startswith("<mailto:") and msg["In-Reply-To"] == "<abc@mail.gmail.com>"
+    assert msg["Message-ID"] is None                       # Gmail sets its own
+    html_part = msg.get_body(("html",)).get_content()
+    assert "&lt;one&gt;" in html_part and config.OPT_OUT.replace("'", "&#x27;") in html_part
+    for tpl in list(config.EMAIL_1.values()) + list(config.EMAIL_SUBJECT.values()) + [config.EMAIL_2]:
+        assert "free" not in tpl.lower() and "quick idea" not in tpl.lower()
+
+
+def test_old_queued_copy_is_rewritten_at_send():
+    old = ("Hi Tony,\n\nSaw your 2022 award.\n\nMost remodeling businesses we look at have great work but post it "
+           "as still photos, and Meta's algorithm now pushes video far harder.\n\nAzeem Danish\nMonetize Studio")
+    subj, body = messages.refresh_first("Quick idea for CLAMROC Constructions' project videos", old,
+                                        "CLAMROC Constructions", "Tony", "Remodeling", "Gold Coast")
+    assert subj == "CLAMROC Constructions' project videos"
+    assert body.startswith("Hi Tony,\n\nSaw your 2022 award.\n\n") and "algorithm" not in body
+    custom = "Hi Tony, hand written."
+    assert messages.refresh_first("Hello", custom, "C", "Tony", "Remodeling", "x") == ("Hello", custom)
+
+
+def test_warmup_cap_steps(monkeypatch):
+    import datetime as dt
+    monkeypatch.delenv("EMAIL_WARMUP_START", raising=False)
+    monkeypatch.setattr(config, "WARMUP_START", None)
+    assert config.warmup_cap(dt.date(2026, 12, 1)) is None
+    monkeypatch.setattr(config, "WARMUP_START", "2026-11-30")
+    assert config.warmup_cap(dt.date(2026, 11, 30)) == 5
+    assert config.warmup_cap(dt.date(2026, 12, 7)) == 10
+    assert config.warmup_cap(dt.date(2026, 12, 28)) is None
+    monkeypatch.setenv("EMAIL_WARMUP_START", "off")
+    assert config.warmup_cap(dt.date(2026, 11, 30)) is None

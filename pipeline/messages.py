@@ -52,3 +52,17 @@ def whatsapp(f):
 
 def footer():
     return f"\n\n--\n{config.OPT_OUT}\n{config.SENDER_ADDRESS}"
+
+
+def refresh_first(subject, body, company, first_name, niche, city):
+    """A queued lead written before the 29 Nov copy change gets the new subject and body at send time.
+    Its personal line (paragraph 2) is kept. Anything else (new copy, hand-edited text) is left alone."""
+    subject, body = subject or "", body or ""
+    old_body = any(m in body for m in config.OLD_COPY_MARKERS)
+    if not old_body and not subject.lower().startswith("quick idea for"):
+        return subject, body
+    paras = body.split("\n\n")
+    observation = paras[1] if old_body and len(paras) > 2 and paras[0].startswith("Hi ") else ""
+    new_subject, new_body = first_email(fields(company, first_name, niche, city, observation), niche)
+    new_body = re.sub(r"\n{3,}", "\n\n", new_body)
+    return new_subject, (new_body if old_body else body)

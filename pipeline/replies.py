@@ -329,7 +329,11 @@ def send_outbox(latest):
 def handle_reply(box, page, msg, sender, body, counts):
     name = notion.read(page, "Business")
     status = notion.read(page, "Status")
-    res = classify(page, body, _site_text(page) if wants_site(body) else "")
+    if _norm_subject(msg.get("Subject", "")) == "unsubscribe":
+        # the email's List-Unsubscribe button (mailto) sends exactly this: never contact them again
+        res = {"intent": "not_interested", "summary": "Clicked Unsubscribe"}
+    else:
+        res = classify(page, body, _site_text(page) if wants_site(body) else "")
     intent = res.get("intent", "other")
     if intent == "retry":
         return False                       # AI down: the next run (2 h) reads it again
