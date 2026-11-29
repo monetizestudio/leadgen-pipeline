@@ -498,3 +498,16 @@ def test_mixed_script_names_use_english_part():
     assert messages.display_name("Alrasikhoon Real Estate الراسخون للعقارات") == "Alrasikhoon Real Estate"
     assert messages.display_name("الراسخون") == "الراسخون"
     assert messages.display_name("Café Déco") == "Café Déco"
+
+
+def test_directory_listing_parse():
+    from pipeline import directory
+    html = """<div class="card"><h2><a href="/winteriors-decor-llc-169070">Winteriors Decor LLC</a></h2>
+    <p>Mobile : 055 8 ... 055 8545049</p><button data-url="https://www.winteriorsdecor.com">Website</button>
+    <a href="/winteriors-decor-llc-169070#sendenquiry">Send Enquiry</a></div>
+    <div class="card"><a href="/x-social-1111">X</a><button data-url="https://facebook.com/x">Website</button></div>"""
+    got = directory.parse_listings(html, "Interior Design")
+    assert len(got) == 1 and got[0]["name"] == "Winteriors Decor LLC"
+    assert got[0]["website"] == "https://winteriorsdecor.com" and got[0]["niche"] == "Interior Design"
+    assert scrape.whatsapp_numbers(got[0]["osm_whatsapp"], "UAE") == ["971558545049"]
+    assert directory.city_slug("Ras Al Khaimah") == "ras-al-khaimah" and directory.city_slug("Dubai Marina") == "dubai"

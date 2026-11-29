@@ -123,6 +123,21 @@ WEB_SEARCH = {
         ("home renovation contractor", "Remodeling"),
     ],
 }
+# Dedicated UAE directory (29 Nov 2026): Yellow Pages UAE category pages, checked BEFORE the map and Google
+# search. Format: country -> [(category slug on yellowpages-uae.com/uae/<city>/<slug>, Notion niche), ...]
+DIRECTORY_CATEGORIES = {
+    "UAE": [
+        ("interior-decorators-and-designers", "Interior Design"),
+        ("interior-designers-and-consultants", "Interior Design"),
+        ("interior-fitouts", "Interior Design"),
+        ("fitout-contractors", "Interior Design"),
+        ("kitchens", "Kitchen & Bath"),
+        ("villa-renovation", "Remodeling"),
+        ("architects", "Architecture"),
+        ("real-estate", "Real Estate"),
+    ],
+}
+SOURCES = os.environ.get("FIND_SOURCES", "directory,map,web").split(",")   # test runs can pick sources
 WEB_SEARCH_PER_CITY = 3        # search terms per city per night (each is one free Gemini call)
 WEB_SEARCH_RESULTS = 15        # businesses asked for per search
 
