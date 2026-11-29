@@ -49,7 +49,7 @@ SEND_DELAY_SEC = (60, 120)    # random pause between emails: 1-2 minutes
 # most this many emails a day (first emails + follow-ups together), stepping up every week. WhatsApp
 # leads are not affected and still count toward the region's 25. WARMUP_START = None turns it off.
 # Override without a code change: env EMAIL_WARMUP_START=YYYY-MM-DD (or "off").
-WARMUP_START = None
+WARMUP_START = "2026-11-30"   # Azeem chose the warm-up on 29 Nov 2026 (20/day total, +20 each week)
 WARMUP_STEPS = [(7, 5), (14, 10), (21, 15), (28, 20)]   # (days since start, emails per region per day)
 WARMUP_FOLLOWUP_SHARE = 0.5   # during warm-up, follow-ups use at most half of a region's daily emails
 
