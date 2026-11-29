@@ -416,3 +416,56 @@ def test_overpass_extras_fail_but_main_search_works(monkeypatch):
     assert [b["name"] for b in out] == ["Arc Studio"]
     assert out[0]["osm_whatsapp"] == ["971501234567"]
     assert not any('"shop"="furniture"' in q for q in calls[:1])   # main query has no extras
+
+
+# ---------- 29 Nov 2026: links can never go out broken; UAE web search ----------
+def test_link_tidy_puts_link_alone_without_punctuation():
+    from pipeline import links
+    link = "https://calendly.com/monitizestudio/30min"
+    for bad in (f"Grab a time here: {link}.", f"Book here ({link}).", f"[book a call]({link})",
+                f"Pick a slot <{link}>, see you then"):
+        out = links.tidy(f"Hi Tony,\n\n{bad}\n\nAzeem")
+        assert links.find(out) == [link]
+        assert f"\n\n{link}\n\n" in out, out
+        assert link + "." not in out and link + ")" not in out
+
+
+def test_link_problems_blocks_invented_and_dead_links(monkeypatch):
+    from pipeline import links
+    link = "https://calendly.com/monitizestudio/30min"
+    monkeypatch.setattr(links, "works", lambda u, tries=2: u == link)
+    assert links.problems(f"x\n{link}\n", {link}) == []
+    assert links.problems("watch: https://drive.google.com/video", {link})[0].startswith("link not allowed")
+    assert links.problems("https://dead.example.com/x", None)[0].startswith("link does not open")
+
+
+def test_reply_with_broken_booking_link_is_held(monkeypatch):
+    from pipeline import replies, links
+    monkeypatch.setattr(replies, "BOOKING_LINK", "https://calendly.com/x/30min")
+    monkeypatch.setattr(links, "works", lambda u, tries=2: False)
+    monkeypatch.setattr(replies.notify, "action", lambda *a, **k: None)
+    replies._link_state.clear()
+    body, issues = replies.ready("Book: https://calendly.com/x/30min.", {"https://calendly.com/x/30min"})
+    assert issues and "https://calendly.com/x/30min." not in body
+    replies._link_state.clear()
+
+
+def test_possessive_and_no_links_in_first_email():
+    f = messages.fields("CLAMROC Constructions", "Tony", "Remodeling", "Gold Coast",
+                        "Saw your award. https://example.com/award")
+    subject, body = messages.first_email(f, "Remodeling")
+    assert subject == "CLAMROC Constructions' project videos"
+    assert "Constructions's" not in body and "http" not in body
+    for tpl in list(config.EMAIL_1.values()) + [config.EMAIL_2, config.EMAIL_3, config.WHATSAPP_1]:
+        assert "http" not in tpl and "{company}'s" not in tpl
+
+
+def test_web_search_parsing_and_rotation():
+    import datetime as d
+    got = ai.parse_search_lines("1. **Bluehaus** | https://www.bluehausgroup.com/\n"
+                                "Houzz | https://www.houzz.ae/pro/x\nnot a result\nB - www.b-studio.ae.")
+    assert got == [("Bluehaus", "https://bluehausgroup.com"), ("B", "https://b-studio.ae")]
+    a = find.search_terms("UAE", "Dubai", d.date(2026, 11, 29))
+    b = find.search_terms("UAE", "Dubai", d.date(2026, 11, 30))
+    assert len(a) == config.WEB_SEARCH_PER_CITY and a != b
+    assert find.search_terms("UK", "London") == []

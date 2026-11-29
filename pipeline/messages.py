@@ -1,5 +1,13 @@
 """Fill the message templates for one lead."""
+import re
+
 from . import config
+
+
+def possessive(name):
+    """CLAMROC Constructions -> CLAMROC Constructions' (not Constructions's)."""
+    name = (name or "").strip()
+    return name + ("'" if name.lower().endswith("s") else "'s")
 
 
 def kind(niche):
@@ -9,10 +17,11 @@ def kind(niche):
 def fields(company, first_name, niche, city, observation):
     return {
         "company": company,
+        "company_pos": possessive(company),
         "first_name": first_name or "there",
         "niche": config.NICHE_WORD.get(niche, "design"),
         "city": city,
-        "observation": (observation or "").strip(),
+        "observation": re.sub(r"\s*https?://\S+", "", observation or "").strip(),   # first emails carry no links
         "sender": config.SENDER_NAME,
     }
 

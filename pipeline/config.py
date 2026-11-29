@@ -102,6 +102,30 @@ EXTRA_OSM_TAGS = {
         ("office", "property_management", "Real Estate"),
     ],
 }
+# Free web search source (29 Nov 2026). OpenStreetMap only lists ~95 UAE businesses in our niches with a
+# website, and every one of them was already checked by 25 Nov, so UAE found 0-1 new leads a night. For these
+# countries each city is ALSO searched on Google (through the free Gemini API, Google Search grounding).
+# Results are visited and qualified exactly like map results. Search terms rotate nightly, WEB_SEARCH_PER_CITY
+# of them per city. Format: country -> [(what to search for, Notion niche), ...]
+WEB_SEARCH = {
+    "UAE": [
+        ("interior design studio", "Interior Design"),
+        ("interior fit-out company", "Interior Design"),
+        ("villa renovation company", "Remodeling"),
+        ("kitchen design showroom", "Kitchen & Bath"),
+        ("architecture firm", "Architecture"),
+        ("real estate brokerage", "Real Estate"),
+        ("joinery and custom furniture company", "Interior Design"),
+        ("bathroom design and tiles showroom", "Kitchen & Bath"),
+        ("landscape design and swimming pool company", "Remodeling"),
+        ("luxury real estate agency", "Real Estate"),
+        ("residential interior designer", "Interior Design"),
+        ("home renovation contractor", "Remodeling"),
+    ],
+}
+WEB_SEARCH_PER_CITY = 3        # search terms per city per night (each is one free Gemini call)
+WEB_SEARCH_RESULTS = 15        # businesses asked for per search
+
 # Generic "office=company" listings kept only when the name says what they do (UAE fit-out firms list like this)
 COMPANY_NAME_NICHES = {
     # "UAE": [(r"fit[\s-]?out|interior|decor|joinery", "Interior Design"), ...]
@@ -125,8 +149,8 @@ NICHE_WORD = {
 OPT_OUT = "Not relevant? Just reply 'no' and I won't follow up."
 
 EMAIL_SUBJECT = {
-    "design": "{company}'s project videos",
-    "realestate": "Quick idea for {company}'s listings",
+    "design": "{company_pos} project videos",
+    "realestate": "Quick idea for {company_pos} listings",
 }
 
 EMAIL_1 = {
@@ -136,7 +160,7 @@ EMAIL_1 = {
         "algorithm now pushes video far harder. That's usually where enquiries are being left on the table.\n\n"
         "I run Monetize Studio. We make cinematic project videos (walkthroughs, before/after reveals) and run "
         "Meta ads that turn them into consultation requests.\n\n"
-        "Can I send you a free 2-minute video audit of {company}'s Instagram? You'll see exactly what I'd change.\n\n"
+        "Can I send you a free 2-minute video audit of {company_pos} Instagram? You'll see exactly what I'd change.\n\n"
         "{sender}\nMonetize Studio"
     ),
     "realestate": (
@@ -144,7 +168,7 @@ EMAIL_1 = {
         "Agents getting the most buyer enquiries right now are running short property-tour videos as Meta lead "
         "ads, so the right buyers in {city} see the listing, not just followers.\n\n"
         "I run Monetize Studio. We make those tour videos and run the ads end to end.\n\n"
-        "Want a free 2-minute audit of how {company}'s listings come across on Instagram and Facebook?\n\n"
+        "Want a free 2-minute audit of how {company_pos} listings come across on Instagram and Facebook?\n\n"
         "{sender}\nMonetize Studio"
     ),
 }

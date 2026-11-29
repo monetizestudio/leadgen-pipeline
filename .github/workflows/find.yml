@@ -9,6 +9,10 @@ on:
         description: "Test only: stop after about this many leads (blank = full run, 25/day x 2 days per region)"
         required: false
         default: ""
+      region:
+        description: "Test only: search just this region (australia, uae, uk, na). Blank = all"
+        required: false
+        default: ""
 
 concurrency:
   group: find-leads
@@ -36,4 +40,4 @@ jobs:
       - name: Offline tests
         run: python -m pytest -q tests
       - name: Find leads
-        run: python -m pipeline.find --limit "${{ github.event.inputs.limit || '0' }}"
+        run: python -m pipeline.find --limit "${{ github.event.inputs.limit || '0' }}" --region "${{ github.event.inputs.region || '' }}"
