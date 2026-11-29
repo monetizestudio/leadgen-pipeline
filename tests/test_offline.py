@@ -582,11 +582,11 @@ def test_pdf_audit_parts():
 def test_first_email_offers_pdf_audit_and_old_video_offer_is_refreshed():
     f = messages.fields("Arc Studio", "Sam", "Interior Design", "London", "Saw the loft.")
     _, body = messages.first_email(f, "Interior Design")
-    assert "PDF audit" in body and "Instagram" not in body.split("\n\n")[-2] and "video audit" not in body
+    assert "audit of how Arc Studio" in body and 'reply "yes"' in body and "video audit" not in body
     old = ("Hi Sam,\n\nSaw the loft.\n\nMost interior design firms I look at post great work as still photos.\n\n"
            "Would it help if I recorded a 2-minute video audit of Arc Studio's Instagram, showing what I'd change?")
     _, new = messages.refresh_first("Arc Studio's project videos", old, "Arc Studio", "Sam", "Interior Design", "London")
-    assert "PDF audit" in new and new.startswith("Hi Sam,\n\nSaw the loft.")
+    assert 'reply "yes"' in new and new.startswith("Hi Sam,\n\nSaw the loft.")
 
 
 def test_pdf_audit_never_guesses_instagram(monkeypatch):
@@ -600,3 +600,16 @@ def test_pdf_audit_never_guesses_instagram(monkeypatch):
                         "instagram_working": ["invented"], "instagram_gaps": ["no Reels in feed"]})
     email, pdf, name, note = audit.make(page)
     assert pdf.startswith(b"%PDF") and "not available" in note
+
+
+def test_yes_to_audit_gets_call_offer():
+    from pipeline import audit
+    html = ('<a href="https://www.instagram.com/clamroc/">i</a><a href="https://facebook.com/clamroc">f</a>'
+            '<a href="https://www.facebook.com/sharer/sharer.php?u=x">share</a><a href="https://www.linkedin.com/company/clamroc">l</a>')
+    assert audit.socials_in(html) == ["Instagram", "Facebook", "LinkedIn"]
+    body = audit.call_offer_email("Tony", ["Instagram", "Facebook", "LinkedIn"], "https://www.clamroc.com.au/",
+                                  "https://calendly.com/x/30min", "Azeem")
+    assert body.startswith("Hi Tony,") and "business representative" in body and "15-minute call" in body
+    assert "your socials (Instagram, Facebook and LinkedIn)" in body and "your website (clamroc.com.au)" in body
+    assert "double your sales" in body and "\n\nhttps://calendly.com/x/30min\n\n" in body
+    assert "your social media presence" in audit.call_offer_email("Sam", [], "", "L", "Azeem")
