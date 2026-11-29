@@ -576,13 +576,13 @@ def test_pdf_audit_parts():
         "summary": "Great work, shown as photos.", "website_working": ["Awards shown"], "website_gaps": ["No video"],
         "instagram_working": [], "instagram_gaps": ["Few Reels"], "plan": ["a", "b", "c"]})
     assert pdf.startswith(b"%PDF") and len(pdf) > 1500
-    assert audit.filename("CLAMROC Constructions") == "CLAMROC-Constructions-website-instagram-audit.pdf"
+    assert audit.filename("CLAMROC Constructions") == "CLAMROC-Constructions-growth-audit.pdf"
 
 
 def test_first_email_offers_pdf_audit_and_old_video_offer_is_refreshed():
     f = messages.fields("Arc Studio", "Sam", "Interior Design", "London", "Saw the loft.")
     _, body = messages.first_email(f, "Interior Design")
-    assert "PDF audit" in body and "website and Instagram" in body and "video audit" not in body
+    assert "PDF audit" in body and "Instagram" not in body.split("\n\n")[-2] and "video audit" not in body
     old = ("Hi Sam,\n\nSaw the loft.\n\nMost interior design firms I look at post great work as still photos.\n\n"
            "Would it help if I recorded a 2-minute video audit of Arc Studio's Instagram, showing what I'd change?")
     _, new = messages.refresh_first("Arc Studio's project videos", old, "Arc Studio", "Sam", "Interior Design", "London")
