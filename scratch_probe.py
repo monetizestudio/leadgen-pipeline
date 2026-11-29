@@ -28,3 +28,4 @@ if page:
         print("PROFILE EXT",[a.get("href") for a in s2.find_all("a") if a.get("href","").startswith("http") and "yellowpages-uae" not in a.get("href")][:30])
         print("PROFILE MAILTO",re.findall(r"mailto:[^\"']+",h)[:5], "cfemail", re.findall(r'data-cfemail="([0-9a-f]+)"',h)[:3])
         print("PROFILE TEXT", " ".join(s2.get_text(" ").split())[:2500])
+# run
