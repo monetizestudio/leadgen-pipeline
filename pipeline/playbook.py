@@ -65,8 +65,8 @@ NUDGES = [
      "a video ad that brings in enquiries. 20 minutes, no obligation:\n\n{link}\n\n"
      "If now isn't the right time, no problem at all.\n\n{sender}"),
 ]
-LATER_CHECKIN = ("Hi {first}, checking back in as promised. Still happy to put together that free video audit "
-                 "for {company}, or if it's easier, grab a quick Zoom here:\n\n{link}\n\n{sender}")
+LATER_CHECKIN = ("Hi {first}, checking back in as promised. Still happy to send {company} that short PDF audit "
+                 "of your website and Instagram, or if it's easier, grab a quick Zoom here:\n\n{link}\n\n{sender}")
 
 
 def normalize(intent):
@@ -98,7 +98,8 @@ Text from their website (for the audit; may be messy or empty):
 Classify the new message into exactly one intent and write {first}'s reply. JSON only, keys:
 - "intent": one of wants_audit, ready_to_talk, time_proposed, says_booked, wants_details, price, not_now, referral,
   not_interested, sensitive, other.
-  wants_audit = they said yes / send it / show me the audit or a sample (our email offered a free audit).
+  wants_audit = they said yes / send it / show me the audit or a sample, or ask where the audit/PDF is
+  (our email offered a short PDF audit of their website and Instagram; the code attaches that PDF).
   ready_to_talk = they want a call or chat (incl. a phone call). time_proposed = they suggest a day/time.
   says_booked = they say they already booked a slot on the link.
   wants_details = they ask what we do or how it works. price = they ask about cost.
