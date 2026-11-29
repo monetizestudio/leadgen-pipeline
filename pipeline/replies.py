@@ -33,7 +33,7 @@ import requests
 
 from email.utils import parsedate_to_datetime
 
-from . import ai, config, notion, notify, playbook, scrape
+from . import links, ai, config, notion, notify, playbook, scrape
 
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 FREE_MAIL = {"gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com",
@@ -73,7 +73,29 @@ def match_lead(leads, sender, subject):
             if _norm_subject(notion.read(page, "Subject")) == subj:
                 return key
     return None
-BOOKING_LINK = os.environ.get("BOOKING_LINK", "").strip()
+BOOKING_LINK = os.environ.get("BOOKING_LINK", "").strip().rstrip(links.TRAIL)
+_link_state = {}
+
+
+def booking_link_ok():
+    """The booking page must open before any email carries it. Checked once per run; a broken link
+    sends one loud ping and every email that would carry it is held as a draft instead."""
+    if "ok" not in _link_state:
+        _link_state["ok"] = bool(BOOKING_LINK) and links.works(BOOKING_LINK, tries=3)
+        if BOOKING_LINK and not _link_state["ok"]:
+            notify.action("Booking link is broken", f"{BOOKING_LINK} does not open (checked 3 times). No email with "
+                          "the link is sent until it works. Fix the Calendly event or the BOOKING_LINK secret.",
+                          tags="warning")
+    return _link_state["ok"]
+
+
+def ready(body, allowed=None):
+    """Tidy the links in an email and say what (if anything) stops it from being sent."""
+    body = links.tidy(body)
+    issues = links.problems(body, allowed)
+    if BOOKING_LINK in body and not booking_link_ok():
+        issues.append("booking link does not open")
+    return body, issues
 
 
 def _body(msg):
@@ -223,7 +245,7 @@ def _num(page, name):
 def send_nudges():
     """Interested leads that haven't booked: nudge 1 at their next-touch date, nudge 2 four days later.
     Later leads: one check-in at their next-touch date."""
-    if not BOOKING_LINK:
+    if not BOOKING_LINK or not booking_link_ok():
         return 0
     today = dt.date.today()
     sent = 0
@@ -243,6 +265,10 @@ def send_nudges():
             body = tpl.format(first=notion.read(page, "First name") or "there",
                               company=notion.read(page, "Business"), link=BOOKING_LINK,
                               sender=config.SENDER_NAME.split()[0])
+            body, issues = ready(body, {BOOKING_LINK})
+            if issues:
+                print(f"[nudge] held {notion.read(page, 'Business')}: {'; '.join(issues)}")
+                continue
             nxt = None
             if status == "Interested" and n < len(playbook.NUDGE_GAPS):
                 nxt = notion.date(today + dt.timedelta(days=playbook.NUDGE_GAPS[n]))
@@ -270,7 +296,11 @@ def send_outbox(latest):
         body = (notion.read(page, "Send next") or "").strip()
         if not to or not body or status in ("Not interested", "Bounced"):
             continue
-        body = body.replace("{link}", BOOKING_LINK)
+        body, issues = ready(body.replace("{link}", BOOKING_LINK))
+        if issues:                         # never send a hand-written email with a broken link
+            notify.action(f"Not sent: {notion.read(page, 'Business')}", "Hand-written email in Send next was held: "
+                          + "; ".join(issues), tags="warning")
+            continue
         msg = latest.get(to.lower())
         reply_to = parseaddr(msg.get("From", ""))[1].lower() if msg else to
         subject = msg.get("Subject", "") if msg else (notion.read(page, "Subject") or "Quick follow-up")
@@ -318,9 +348,14 @@ def handle_reply(box, page, msg, sender, body, counts):
         return True
 
     draft = (res.get("draft") or "").strip()
+    issues = []
+    if draft:
+        draft, issues = ready(draft, {BOOKING_LINK})   # AI drafts may only carry the booking link
+        if issues:
+            print(f"[replies] {name}: held, {'; '.join(issues)}")
     subject = msg.get("Subject", notion.read(page, "Subject") or "")
     auto_n = _num(page, "Auto replies")
-    safe = (step["send"] and BOOKING_LINK and draft and BOOKING_LINK in draft
+    safe = (step["send"] and BOOKING_LINK and draft and BOOKING_LINK in draft and not issues
             and auto_n < playbook.MAX_AUTO_REPLIES)
     if safe:
         try:
@@ -348,6 +383,8 @@ def handle_reply(box, page, msg, sender, body, counts):
         note = "Draft is in the outreach Gmail > Drafts." if draft else "Reply from the outreach Gmail."
     except Exception:
         note = "Reply from the outreach Gmail."
+    if issues:
+        note = f"Held because {'; '.join(issues)}. " + note
     counts["held"].append(name)
     if len(body.strip()) >= 3:             # blank reply: logged in Notion, no ping
         notify.action(f"{name} replied ({intent})", f"{summary}\n{note} Claude will also pick it up.",

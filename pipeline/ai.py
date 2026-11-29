@@ -40,7 +40,9 @@ Reply with JSON only, these keys:
 - "fit_score": integer 1-10, how good a client this would be for Meta ads + video content
 - "fit_notes": one short line explaining the score (size signals, what they lack)
 - "first_name": the owner's/founder's/principal's first name ONLY if clearly stated on the site, else ""
-- "observation": ONE sentence addressed to them about something specific and real from their site
+- "observation": ONE sentence addressed to them (you/your) about something specific and real from their site.
+  Never mention the person you are writing to by name or in the third person (not "Tony received an award",
+  write "you received"). No links or URLs
   (a project, a service, a location, a detail). No generic praise, no invented facts, no exclamation marks.
   Example: "Saw the Marina loft conversion on your site, the before/after on that staircase is striking."
 """
@@ -103,13 +105,17 @@ def resolve_model(force=False):
     return candidates()[0]
 
 
-def _call(prompt):
+def _call(prompt, search=False):
     """Try each model in turn. Timeouts, overload (429/5xx) and retired models (404) move on to
-    the next model instead of failing the lead."""
+    the next model instead of failing the lead. search=True lets the model use Google Search (free tier)
+    and returns plain text, because JSON mode and the search tool don't mix on every model."""
     body = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.4},
     }
+    if search:
+        body = {"contents": body["contents"], "tools": [{"google_search": {}}],
+                "generationConfig": {"temperature": 0.7}}
     last = "no model answered"
     for model in list(candidates())[:4]:
         for attempt in range(2):
@@ -133,6 +139,55 @@ def _call(prompt):
             _promote(model)
             return r.json()
     raise requests.RequestException(f"All models failed (last: {config.redact(last)})")
+
+
+SEARCH_PROMPT = """Use Google Search to find real, currently operating {what} businesses in {city}, {country}
+that have their own website. Prefer established independent firms with roughly 5-50 staff (a studio, office or
+showroom, an owner or director who can be contacted). Leave out big chains and corporations, government bodies,
+marketplaces and directory or listing sites (Yellow Pages, Houzz, Bayut, Property Finder, Dubizzle, LinkedIn,
+Facebook, Instagram, Google Maps), and businesses outside {country}.
+{avoid}
+List up to {n} different businesses, one per line, exactly in this format and nothing else:
+Business name | https://their-own-website
+"""
+DIRECTORY_HOSTS = ("yellowpages", "houzz", "bayut", "propertyfinder", "dubizzle", "linkedin", "facebook",
+                   "instagram", "google.", "goo.gl", "tripadvisor", "yelp", "connect.ae", "2gis", "zomato",
+                   "wikipedia", "youtube", "x.com", "twitter", "tiktok", "pinterest", "vertexaisearch",
+                   "clutch.co", "designmena", "dubaidirectory", "uaeplusplus", "justdial", "hidubai")
+
+
+def parse_search_lines(text):
+    """'Name | https://site' lines -> [(name, normalized site)], directory/social sites dropped."""
+    from .scrape import normalize_site
+    out, seen = [], set()
+    for line in (text or "").splitlines():
+        m = re.match(r"^\s*(?:[-*\d.)]+\s*)?\**(.+?)\**\s*[|\u2013\u2014-]\s*<?(https?://[^\s>)\]]+|www\.[^\s>)\]]+)", line)
+        if not m:
+            continue
+        name, site = m.group(1).strip(" *[]"), normalize_site(m.group(2).rstrip(".,;)"))
+        host = site.removeprefix("https://")
+        if not site or "." not in host or any(d in host for d in DIRECTORY_HOSTS) or site in seen:
+            continue
+        seen.add(site)
+        out.append((name, site))
+    return out
+
+
+def search_businesses(what, city, country, n=15, avoid=()):
+    """Free web search (Gemini + Google Search) for businesses with their own website.
+    Every result is then visited and qualified exactly like a map result, so a wrong guess just gets rejected."""
+    avoid_line = ("Do not list these, we already have them: " + ", ".join(list(avoid)[:40]) + ".") if avoid else ""
+    prompt = SEARCH_PROMPT.format(what=what, city=city, country=country, n=n, avoid=avoid_line)
+    try:
+        data = _call(prompt, search=True)
+        parts = data["candidates"][0]["content"]["parts"]
+        text = "\n".join(p.get("text", "") for p in parts)
+    except (requests.RequestException, KeyError, IndexError, TypeError) as e:
+        print(f"[ai] web search failed for {what} in {city}: {config.redact(e)[:150]}")
+        return []
+    finally:
+        time.sleep(config.GEMINI_DELAY_SEC)
+    return parse_search_lines(text)
 
 
 def qualify(lead, site_text):

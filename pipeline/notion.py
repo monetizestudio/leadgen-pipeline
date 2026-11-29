@@ -127,3 +127,7 @@ def log_checked(lead, result, reason="", had_email=False, had_whatsapp=False, sc
         _req("POST", "/pages", json={"parent": {"database_id": config.CHECKED_DB}, "properties": props})
     except Exception as e:  # the audit log must never stop the real work
         print(f"[audit] could not log {lead['name']}: {config.redact(e)[:120]}")
+
+
+def get_page(page_id):
+    return _req("GET", f"/pages/{page_id}")

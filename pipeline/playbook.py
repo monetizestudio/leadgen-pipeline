@@ -109,7 +109,15 @@ Classify the new message into exactly one intent and write {first}'s reply. JSON
 - "draft": the reply email body. Rules for every reply: warm, human, plain words, no fluff, no
   "I hope this finds you well", no exclamation marks, short paragraphs, sign off as "{first}".
   Never invent prices, results, client names, guarantees, or facts that are not in the website text.
-  Always end with the booking link {link} (except not_interested, where draft is "").
+  Always end with the booking link (except not_interested, where draft is "").
+  LINK RULES (a broken link once cost us a lead): write the booking link exactly as {link}, once, on its own
+    line with a blank line above and below, and nothing else on that line: no full stop, comma, bracket,
+    quote, Markdown or "here" text around it. Never put any other link or URL in the email.
+    The link is ONLY for booking a call. Never call it a video, the audit, a sample, a file or a document,
+    and never say anything is attached or linked. There is no video file: the audit is the text you write
+    in this email.
+  If they say a link, video or file would not open: apologise in one plain line, give the notes right there
+    in the email, and offer the call with the booking link on its own line.
   wants_audit: deliver the audit now in the email (130-220 words): one line thanks, then
     "What's working" (1-2 specific points from their site), "Where enquiries are being lost" (2-3 specific,
     fixable points, e.g. no video, no enquiry form, no testimonials, outdated details; only what the site

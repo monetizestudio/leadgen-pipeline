@@ -5,6 +5,7 @@ as many businesses as it takes. Regions take turns city by city, so one big city
 
 Usage:  python -m pipeline.find            (full run)
         python -m pipeline.find --limit 5  (quick test: stop after 5 qualified leads in total)
+        python -m pipeline.find --region uae --limit 10   (test one region only)
 """
 import argparse
 import datetime as dt
@@ -20,6 +21,27 @@ def region_cities(region, day=None):
             for city, ll in config.CITIES[country].items()]
     start = (day or dt.date.today()).toordinal() % len(flat)
     return flat[start:] + flat[:start]
+
+
+def search_terms(country, city, day=None):
+    """Tonight's web search terms for one city, rotated so each night and each city try different ones."""
+    terms = config.WEB_SEARCH.get(country, [])
+    if not terms:
+        return []
+    day = day or dt.date.today()
+    start = (day.toordinal() * config.WEB_SEARCH_PER_CITY + sum(map(ord, city))) % len(terms)
+    return [terms[(start + i) % len(terms)] for i in range(min(config.WEB_SEARCH_PER_CITY, len(terms)))]
+
+
+def web_search(country, city):
+    """Businesses from a free Google search (via Gemini), in the same shape as map results."""
+    out, have = [], set()
+    for what, niche in search_terms(country, city):
+        for name, site in ai.search_businesses(what, city, country, config.WEB_SEARCH_RESULTS):
+            if site not in have:
+                have.add(site)
+                out.append({"name": name, "website": site, "niche": niche, "osm_email": "", "osm_whatsapp": []})
+    return out
 
 
 def tonight_cities():
@@ -92,14 +114,22 @@ class Region:
                     return False
                 self.cities = region_cities(self.name)
             country, city, (lat, lon) = self.cities.pop(0)
+            first_pass = self.passes[0] == config.SEARCH_RADIUS_M
             try:
                 found = scrape.overpass_businesses(lat, lon, self.passes[0], country)
             except Exception as e:  # one city failing shouldn't stop the night
                 self.errors.append(f"{city}: {config.redact(e)[:120]}")
-                print(f"skip {self.errors[-1]}")
+                print(f"map search failed: {self.errors[-1]}")
+                found = []
+            web = web_search(country, city) if first_pass else []
+            self.c["web"] = self.c.get("web", 0) + len(web)
+            have = {b["website"] for b in found}
+            found += [b for b in web if b["website"] not in have]
+            if not found:
                 continue
             fresh = [b for b in found if b["website"] not in seen]
-            print(f"{self.name}/{city} ({self.passes[0] // 1000} km): {len(found)} with websites, {len(fresh)} new")
+            print(f"{self.name}/{city} ({self.passes[0] // 1000} km): {len(found)} with websites "
+                  f"({len(web)} from web search), {len(fresh)} new")
             self.c["cities"] += 1
             self.c["found"] += len(fresh)
             self.queue = [(country, city, b) for b in fresh]
@@ -110,7 +140,7 @@ class Region:
         rej = ", ".join(f"{k} {v}" for k, v in sorted(self.rejects.items(), key=lambda x: -x[1])) or "none"
         s = (f"{self.name.upper()}: {c['email'] + c['whatsapp']}/{self.need} leads ({c['whatsapp']} WhatsApp, {c['email']} email). "
              f"{c['cities']} cities > {c['found']} businesses > {c['checked']} checked > "
-             f"{c['had_contact']} had contact. Rejected: {rej}; no contact {c['no_contact']}, "
+             f"{c['had_contact']} had contact ({c.get('web', 0)} businesses came from web search). Rejected: {rej}; no contact {c['no_contact']}, "
              f"thin {c['thin']}, already in Leads {c['duplicate']}.")
         if self.errors:
             s += f" Cities failed: {len(self.errors)} (e.g. {self.errors[0]})"
@@ -130,6 +160,8 @@ def check_one(reg, country, city, biz, seen):
     if country in config.MOBILE_AS_WHATSAPP:  # UAE: the map listing's mobile number is almost always WhatsApp
         extra = [n for n in biz.get("osm_whatsapp", []) if n not in site["whatsapp"]]
         site["whatsapp"] = site["whatsapp"] + extra
+    # only real mobiles in E.164 for this country; landlines / toll-free / wrong-country numbers -> email
+    site["whatsapp"] = scrape.whatsapp_numbers(site["whatsapp"], country)
     email = site["emails"][0] if site["emails"] else ""
     if notion.lead_exists(lead["website"], email):
         c["duplicate"] += 1      # already in Leads: never contact twice
@@ -159,7 +191,7 @@ def check_one(reg, country, city, biz, seen):
     print(f"[{reg.name} {c['email'] + c['whatsapp']}/{reg.need}] {lead['name']} ({city}) via {channel}")
 
 
-def run(limit=None):
+def run(limit=None, only=None):
     started = time.time()
     target = config.QUEUE_DAYS
     regions = []
@@ -171,11 +203,12 @@ def run(limit=None):
     for name, per_day in config.REGION_DAILY_NEW.items():
         have = queued_ready(name)
         per_day += send.overflow_share(name, uae_gap)
-        regions.append(Region(name, max(0, per_day * target - have)))
+        regions.append(Region(name, max(0, per_day * target - have) if not only or name == only else 0))
         print(f"{name}: {have} leads ready, need {regions[-1].need} more")
     if limit:  # test run: spread a small total across regions
+        active_n = len([r for r in regions if r.need]) or 1
         for r in regions:
-            r.need = min(r.need, max(1, limit // len(regions)))
+            r.need = min(r.need, max(1, limit // active_n)) if r.need else 0
     total_need = sum(r.need for r in regions)
     seen = set()
     checked = 0
@@ -226,9 +259,10 @@ def run(limit=None):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=0, help="test: stop after about this many leads in total")
+    ap.add_argument("--region", default="", help="test: search only this region (australia, uae, uk, na)")
     args = ap.parse_args()
     try:
-        run(args.limit or None)
+        run(args.limit or None, args.region or None)
     except Exception as e:
         traceback.print_exc()
         if "No businesses could be checked" not in str(e):  # that case is already logged above

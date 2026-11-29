@@ -47,6 +47,45 @@ def clean_emails(found, site=""):
     return out
 
 
+COUNTRY_CODE = {"US": "1", "Canada": "1", "UK": "44", "UAE": "971", "Australia": "61"}
+MOBILE_E164 = {   # what a WhatsApp-able mobile looks like in each country, digits only, with country code
+    "UAE": r"9715[024568]\d{7}",
+    "UK": r"447\d{9}",
+    "Australia": r"614\d{8}",
+    "US": r"1[2-9]\d{2}[2-9]\d{6}",      # US/Canada can't tell mobile from landline by number
+    "Canada": r"1[2-9]\d{2}[2-9]\d{6}",
+}
+NANP_TOLL_FREE = ("800", "833", "844", "855", "866", "877", "888")
+
+
+def whatsapp_number(raw, country):
+    """A WhatsApp number in E.164 digits (no +) for this lead's country, or None if it can't be one.
+    Fixes the 29 Nov batch: '9297641733' (US, missing 1) -> 19297641733; UAE 800 toll-free and 04 landlines,
+    UK/AU landlines are rejected so those leads get an email instead."""
+    d = re.sub(r"\D", "", str(raw or ""))
+    d = d[2:] if d.startswith("00") else d
+    cc = COUNTRY_CODE.get(country)
+    if not cc or not d:
+        return None
+    if not d.startswith(cc) or (cc == "1" and len(d) == 10):
+        if d.startswith("0"):
+            d = cc + d.lstrip("0")                   # national format: 050..., 07..., 04...
+        elif not (cc == "1" and len(d) == 11 and d.startswith("1")):
+            d = cc + d                               # missing country code
+    if cc == "1" and d[1:4] in NANP_TOLL_FREE:
+        return None
+    return d if re.fullmatch(MOBILE_E164[country], d) else None
+
+
+def whatsapp_numbers(raws, country):
+    out = []
+    for r in raws:
+        n = whatsapp_number(r, country)
+        if n and n not in out:
+            out.append(n)
+    return out
+
+
 def uae_style_mobiles(text, country):
     """Mobile numbers that count as WhatsApp in this country (UAE: 05x / +971 5x), as 9715XXXXXXXX."""
     pattern = config.MOBILE_AS_WHATSAPP.get(country)
