@@ -362,14 +362,18 @@ def handle_reply(box, page, msg, sender, body, counts):
     draft = (res.get("draft") or "").strip()
     attachment, audit_note = None, ""
     if intent == "wants_audit":
-        # the PDF audit of their website + Instagram (what our first email offers); the in-email audit the
-        # classifier wrote stays as the fallback if the PDF can't be made
-        try:
-            email_body, pdf, fname, audit_note = audit.make(page)
-            draft, attachment = email_body, (fname, pdf)
-        except Exception as e:
-            audit_note = f"PDF audit failed ({config.redact(e)[:80]}), sent the audit in the email instead"
-            print(f"[replies] {name}: {audit_note}")
+        # Azeem (29 Nov): a yes gets the audit-on-a-call reply: our business representative presents it on a
+        # 15-minute call (their socials, their website, how we can help double their sales) + booking link.
+        # config.AUDIT_AS_PDF = True switches back to sending the PDF audit instead.
+        if config.AUDIT_AS_PDF:
+            try:
+                email_body, pdf, fname, audit_note = audit.make(page)
+                draft, attachment = email_body, (fname, pdf)
+            except Exception as e:
+                audit_note = f"PDF audit failed ({config.redact(e)[:80]}), sent the audit in the email instead"
+                print(f"[replies] {name}: {audit_note}")
+        else:
+            draft, audit_note = audit.call_offer(page)
     issues = []
     if draft:
         draft, issues = ready(draft, {BOOKING_LINK})   # AI drafts may only carry the booking link
