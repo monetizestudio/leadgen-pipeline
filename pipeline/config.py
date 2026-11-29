@@ -205,7 +205,7 @@ EMAIL_1 = {
         "show short videos to far more people.\n\n"
         "I run Monetize Studio. We turn finished projects into short walkthrough and before/after videos "
         "and get them in front of homeowners nearby.\n\n"
-        "Would it help if I sent you a short PDF audit of {company_pos} website and Instagram, showing what I'd change?\n\n"
+        "Would it help if I sent you a short PDF audit of how {company} could win more enquiries online?\n\n"
         "{sender}\nMonetize Studio"
     ),
     "realestate": (
@@ -213,7 +213,7 @@ EMAIL_1 = {
         "The agents getting the most buyer enquiries in {city} right now post short property-tour videos "
         "and show them to local buyers, not just their followers.\n\n"
         "I run Monetize Studio. We shoot those tours and handle the promotion end to end.\n\n"
-        "Want a short PDF audit of how {company_pos} website and Instagram present your listings?\n\n"
+        "Want a short PDF audit of how {company} could win more buyer enquiries online?\n\n"
         "{sender}\nMonetize Studio"
     ),
 }
@@ -221,7 +221,9 @@ EMAIL_1 = {
 # Markers of the pre-29-Nov copy, so queued leads still carrying it get the new copy when they are sent.
 # 29 Nov (2): the offer is now a PDF audit of website + Instagram (Azeem), not a "video audit" we never made.
 OLD_COPY_MARKERS = ("Meta's algorithm now pushes video", "Agents getting the most buyer enquiries right now",
-                    "2-minute video audit of", "Would a 2-minute audit of how")
+                    "2-minute video audit of", "Would a 2-minute audit of how",
+                    # 29 Nov (3), Azeem: Instagram can't be read automatically, so the offer no longer names it
+                    "website and Instagram, showing what I'd change", "website and Instagram present your listings")
 
 EMAIL_2 = ("Hi {first_name}, just checking my note below reached you. Happy to put that PDF audit together for "
            "{company} if it's useful. Just reply \"yes\" and I'll send it within a day.\n\n{sender}")
@@ -230,7 +232,7 @@ EMAIL_3 = ("Hi {first_name}, last note from me. If marketing isn't a priority ri
 
 WHATSAPP_1 = ("Hi {first_name}, Azeem here from Monetize Studio. Came across {company}. {observation} "
               "We make project/property videos and run Meta ads for {niche} businesses. "
-              "Would a short PDF audit of your website and Instagram be useful?")
+              "Would a short PDF audit of how you could win more enquiries online be useful?")
 
 FOLLOWUP_GAP_DAYS = {2: 3, 3: 4}   # touch number -> days after previous touch
 

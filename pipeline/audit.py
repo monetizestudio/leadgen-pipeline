@@ -170,35 +170,42 @@ def instagram_facts(handle, prof):
 
 
 AUDIT_PROMPT = """You write a short, honest audit for {sender} of Monetize Studio (cinematic project/property videos plus
-Meta ads that turn them into enquiries). The lead asked for it after our email offered "a short PDF audit of your
-website and Instagram". It becomes a 1-2 page PDF, so write it for the business owner.
+Meta ads that turn them into enquiries). The lead asked for it after our email offered "a short PDF audit of how you
+could win more enquiries online". It becomes a 1-2 page PDF, so write it for the business owner.
 
 Lead: {company} ({niche}, {city}, {country}). Greet them as: {greet}
 Website text (may be messy):
 \"\"\"{site}\"\"\"
-Instagram facts (the ONLY Instagram information you may use):
-\"\"\"{ig}\"\"\"
-
-Rules: use only what the website text and Instagram facts above support. Never invent numbers, posts, reviews,
-awards, clients or results. Plain words, specific to this business, no fluff, no exclamation marks.
-If Instagram numbers were not available, say once, plainly, that you reviewed what is linked from the website
-and will go through the profile itself on the call; never guess its content.
+{ig_block}
+Rules: use only what the website text{ig_rule} supports. Never invent numbers, posts, reviews, awards, clients
+or results. Plain words, specific to this business, no fluff, no exclamation marks.
 
 JSON only, keys:
 - "summary": 2 sentences, the single biggest opportunity.
 - "website_working": 1-3 short points.  - "website_gaps": 2-3 short, fixable points.
-- "instagram_working": 0-2 short points. - "instagram_gaps": 1-3 short, fixable points.
-- "plan": exactly 3 concrete first steps (video + Meta ads for their area), each one sentence.
-- "email": the reply email body, 50-90 words: "Hi {greet}," then thanks, say the audit is attached as a PDF,
-  one line with the biggest finding, invite them to a short Zoom to walk through it, then the booking link
-  exactly as {link} alone on its own line with a blank line above and below, then sign off "{first}".
-  No other link. Never say a video is attached.
+{ig_keys}- "plan": exactly 3 concrete first steps (video + Meta ads for their area), each one sentence.
+- "email": the reply email body, 50-90 words: "Hi {greet}," then say their audit is attached as a PDF, one line
+  with the biggest finding, one line that these fixes are what bring in a lot more enquiries from the work they
+  already do, then invite them to a quick 15-minute call where you walk them through the full audit and plan,
+  then the booking link exactly as {link} alone on its own line with a blank line above and below, then sign
+  off "{first}". No other link. Never say a video is attached.
 """
+IG_BLOCK = """Instagram facts (the ONLY Instagram information you may use):
+\"\"\"{ig}\"\"\"
+"""
+IG_KEYS = """- "instagram_working": 0-2 short points. - "instagram_gaps": 1-3 short, fixable points.
+"""
+NO_IG_RULE = """
+Do NOT mention Instagram or any social media profile anywhere (we could not open it), not in the summary, the
+points, the plan or the email."""
 
 
 def write_audit(page, site_text, ig_text, greet):
+    """ig_text empty = Instagram couldn't be read: the audit doesn't mention it at all (Azeem, 29 Nov)."""
     first = config.SENDER_NAME.split()[0]
-    prompt = AUDIT_PROMPT.format(
+    ig_block = IG_BLOCK.format(ig=ig_text) if ig_text else NO_IG_RULE
+    prompt = AUDIT_PROMPT.format(ig_block=ig_block, ig_rule=" and Instagram facts" if ig_text else "",
+                                 ig_keys=IG_KEYS if ig_text else "",
         sender=config.SENDER_NAME, first=first, link=booking_link(),
         company=notion.read(page, "Business") or "", niche=notion.read(page, "Niche") or "",
         city=notion.read(page, "City") or "", country=notion.read(page, "Country") or "",
@@ -243,24 +250,29 @@ def build_pdf(company, website, handle, audit, today=None):
     def pts(items):
         return [Paragraph(escape(str(x)), item, bulletText="•") for x in (items or []) if str(x).strip()]
 
-    story = [Paragraph(f"Website &amp; Instagram audit: {escape(company)}", h1),
+    show_ig = bool(audit.get("instagram_working") or audit.get("instagram_gaps"))
+    story = [Paragraph(f"Growth audit: {escape(company)}", h1),
              Paragraph(f"Prepared by {escape(config.SENDER_NAME)}, Monetize Studio · {today:%d %B %Y}", sub),
-             Paragraph(escape(" · ".join(x for x in (website, f"Instagram @{handle}" if handle else "") if x)),
+             Paragraph(escape(" · ".join(x for x in (website, f"Instagram @{handle}" if handle and show_ig else "") if x)),
                        sub),
              Spacer(1, 4), HRFlowable(width="100%", color=accent, thickness=1.2), Spacer(1, 6),
              Paragraph("In short", h2), Paragraph(escape(audit.get("summary", "")), body),
              Paragraph("Website", h2), Paragraph("What's working", h3), *pts(audit.get("website_working")),
              Paragraph("Where enquiries are being lost", h3), *pts(audit.get("website_gaps")),
-             Paragraph("Instagram", h2)]
-    if audit.get("instagram_working"):
-        story += [Paragraph("What's working", h3), *pts(audit.get("instagram_working"))]
-    story += [Paragraph("What to fix", h3), *pts(audit.get("instagram_gaps")),
-              Paragraph("What I'd do first", h2)]
+             ]
+    if show_ig:
+        story.append(Paragraph("Instagram", h2))
+        if audit.get("instagram_working"):
+            story += [Paragraph("What's working", h3), *pts(audit.get("instagram_working"))]
+        story += [Paragraph("What to fix", h3), *pts(audit.get("instagram_gaps"))]
+    story.append(Paragraph("What I'd do first", h2))
     story += [Paragraph(escape(str(s)), item, bulletText=f"{i}.") for i, s in enumerate(audit.get("plan") or [], 1)]
     link = booking_link()
     story += [Spacer(1, 8), HRFlowable(width="100%", color=colors.HexColor("#e5e5ea"), thickness=0.8),
               Paragraph("Next step", h2),
-              Paragraph("A short Zoom to walk through this and the full plan (video ideas, ad targeting, budget)."
+              Paragraph("A quick 15-minute call where I walk you through your full audit and plan (video ideas, ad "
+                        "targeting, budget). These fixes are what bring in a lot more enquiries from the work you "
+                        "already do."
                         + (f' Book a time: <link href="{escape(link)}" color="#c2410c">{escape(link)}</link>'
                            if link else ""), body)]
 
@@ -273,7 +285,7 @@ def build_pdf(company, website, handle, audit, today=None):
 
 def filename(company):
     slug = re.sub(r"[^A-Za-z0-9]+", "-", company or "audit").strip("-")[:40] or "audit"
-    return f"{slug}-website-instagram-audit.pdf"
+    return f"{slug}-growth-audit.pdf"
 
 
 def make(page):
@@ -289,13 +301,12 @@ def make(page):
         handle = find_instagram(site)
     if handle:
         prof = instagram_profile(handle)
-    ig_text = instagram_facts(handle, prof)
+    ig_text = instagram_facts(handle, prof) if prof else ""     # can't read it -> don't mention it
     print(f"[audit] {company}: instagram @{handle or '-'}, numbers {'yes' if prof else 'no'}")
     res = write_audit(page, site_text, ig_text, _greet(page))
     if not prof:
-        # nothing read from Instagram: never let the AI guess what the feed looks like
-        res["instagram_working"] = []
-        res["instagram_gaps"] = [no_instagram_line(handle)]
+        # nothing read from Instagram: the PDF leaves Instagram out completely (Azeem, 29 Nov)
+        res["instagram_working"], res["instagram_gaps"] = [], []
     pdf = build_pdf(company, site, handle, res)
     note = f"Instagram @{handle}: {'numbers read' if prof else 'numbers not available'}" if handle \
         else "No Instagram linked on their site"
