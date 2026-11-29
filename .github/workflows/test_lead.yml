@@ -1,0 +1,28 @@
+name: Send test lead email
+
+# Sends the first outreach email to one TEST lead (Leads row with Fit notes starting "TEST LEAD"),
+# exactly as a real lead gets it. Replies are then handled by "Check replies" like any lead.
+on:
+  workflow_dispatch:
+    inputs:
+      page_id:
+        description: "Notion page id of the TEST lead"
+        required: true
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+      GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+      GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+      SENDER_ADDRESS: ${{ secrets.SENDER_ADDRESS }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m pipeline.test_lead "${{ github.event.inputs.page_id }}"
