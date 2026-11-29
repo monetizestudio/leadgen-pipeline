@@ -137,7 +137,9 @@ DIRECTORY_CATEGORIES = {
         ("real-estate", "Real Estate"),
     ],
 }
-SOURCES = os.environ.get("FIND_SOURCES", "directory,map,web").split(",")   # test runs can pick sources
+# "web" (Gemini Google Search) is OFF: the free Gemini key returns HTTP 429 for search grounding (29 Nov test),
+# and each failed search cost ~2 min. Add "web" back only with a key that has search quota.
+SOURCES = [s.strip() for s in (os.environ.get("FIND_SOURCES") or "directory,map").split(",") if s.strip()]
 WEB_SEARCH_PER_CITY = 3        # search terms per city per night (each is one free Gemini call)
 WEB_SEARCH_RESULTS = 15        # businesses asked for per search
 

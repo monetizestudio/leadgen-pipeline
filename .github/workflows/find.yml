@@ -14,7 +14,7 @@ on:
         required: false
         default: ""
       sources:
-        description: "Test only: lead sources, comma separated (directory,map,web). Blank = all"
+        description: "Test only: lead sources, comma separated (directory,map,web). Blank = directory,map"
         required: false
         default: ""
 
@@ -34,7 +34,7 @@ jobs:
       NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
       SENDER_ADDRESS: ${{ secrets.SENDER_ADDRESS }}
       PYTHONUNBUFFERED: "1"
-      FIND_SOURCES: ${{ github.event.inputs.sources || 'directory,map,web' }}         # logs show up live and survive a cancelled run
+      FIND_SOURCES: ${{ github.event.inputs.sources || 'directory,map' }}         # logs show up live and survive a cancelled run
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
