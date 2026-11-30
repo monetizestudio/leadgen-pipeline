@@ -148,8 +148,8 @@ WEB_SEARCH = {
         ("home renovation contractor", "Remodeling"),
     ],
 }
-# Dedicated UAE directory (29 Nov 2026): Yellow Pages UAE category pages, checked BEFORE the map and Google
-# search. Format: country -> [(category slug on yellowpages-uae.com/uae/<city>/<slug>, Notion niche), ...]
+# Dedicated directories, checked BEFORE the map: UAE Yellow Pages (29 Nov 2026), UK Thomson Local and
+# Australia True Local (30 Nov 2026). Format: country -> [(category slug, Notion niche), ...]; see directory.py.
 DIRECTORY_CATEGORIES = {
     "UAE": [
         ("interior-decorators-and-designers", "Interior Design"),
@@ -160,6 +160,24 @@ DIRECTORY_CATEGORIES = {
         ("villa-renovation", "Remodeling"),
         ("architects", "Architecture"),
         ("real-estate", "Real Estate"),
+    ],
+    # 30 Nov 2026: Thomson Local, thomsonlocal.com/search/<slug>/<city>
+    "UK": [
+        ("interior-designers", "Interior Design"),
+        ("kitchen-planners-and-furnishers", "Kitchen & Bath"),
+        ("bathroom-design-and-installation", "Kitchen & Bath"),
+        ("architects", "Architecture"),
+        ("builders", "Remodeling"),
+        ("estate-agents", "Real Estate"),
+    ],
+    # 30 Nov 2026: True Local, truelocal.com.au/find/<slug>/<city>-<state>
+    "Australia": [
+        ("interior-designers", "Interior Design"),
+        ("kitchen-renovations", "Kitchen & Bath"),
+        ("bathroom-renovations", "Kitchen & Bath"),
+        ("architects", "Architecture"),
+        ("home-renovations", "Remodeling"),
+        ("real-estate-agents", "Real Estate"),
     ],
 }
 # "web" (Gemini Google Search) is OFF: the free Gemini key returns HTTP 429 for search grounding (29 Nov test),

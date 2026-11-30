@@ -1,4 +1,11 @@
-"""Yellow Pages UAE (yellowpages-uae.com): a dedicated UAE business directory, free to read.
+"""Free business directories read before the map: Yellow Pages UAE, Thomson Local (UK), True Local (Australia).
+
+UK + Australia added 30 Nov 2026 (Azeem wants WhatsApp outreach wherever it fits). A probe from GitHub Actions
+found these two readable for free with mobiles on the listing (UK 07..., AU 04...): Thomson Local and True
+Local. Yell, Checkatrade, 192.com, Cylex, Houzz, Brownbook, localsearch all block automated visitors
+(Cloudflare / 403), so they are not used. The page read rotates nightly (1-5) so each night finds new names.
+
+Yellow Pages UAE (yellowpages-uae.com): a dedicated UAE business directory, free to read.
 
 Why (29 Nov 2026): OpenStreetMap only has ~95 UAE businesses in our niches and all were already checked, so
 UAE found almost no leads. Yellow Pages UAE lists thousands of UAE companies by category and emirate, each with
@@ -63,23 +70,92 @@ def parse_listings(html, niche):
     return out
 
 
+AU_STATE = {"Sydney": "nsw", "Melbourne": "vic", "Brisbane": "qld", "Perth": "wa", "Adelaide": "sa",
+            "Gold Coast": "qld", "Canberra": "act", "Hobart": "tas", "Newcastle": "nsw"}
+OWN_HOSTS = ("thomsonlocal", "bluecatdigital", "truelocal", "yellow.com.au", "yellowpages", "thryv", "yp.com",
+             "ypcdn") + SKIP_HOSTS
+
+
+def _own_site(href):
+    """A link to the business's own website (not the directory, an ad network or a social profile)."""
+    href = (href or "").strip()
+    return href.startswith("http") and not any(h in href.lower() for h in OWN_HOSTS)
+
+
+def parse_cards(html, niche, card_sel, name_sel, site_sel, phone_sel):
+    """Generic listing-card parser: name, own website and phone text from each card."""
+    from .scrape import normalize_site
+    soup = BeautifulSoup(html, "html.parser")
+    out, seen = [], set()
+    for card in soup.select(card_sel):
+        n = card.select_one(name_sel)
+        name = n.get_text(" ", strip=True) if n else ""
+        site = next((a["href"] for a in card.select(site_sel) if a.get("href") and _own_site(a["href"])), "")
+        if not name or not site:
+            continue
+        site = normalize_site(site)
+        if site in seen:
+            continue
+        seen.add(site)
+        phones = [a["href"][4:] for a in card.select('a[href^="tel:"]')]
+        phones += [p.get_text(" ", strip=True) for p in card.select(phone_sel)]
+        out.append({"name": name, "website": site, "niche": niche, "osm_email": "", "osm_whatsapp": phones})
+    return out
+
+
+def parse_thomson(html, niche):
+    """Thomson Local (UK) search page -> businesses with their own website + listed phone numbers."""
+    return parse_cards(html, niche, "li.listing", "h2.businessName", "li.website a[href], a[href^='http']",
+                       "[data-yext=phone]")
+
+
+def parse_truelocal(html, niche):
+    """True Local (Australia) search page -> businesses with their own website + listed phone numbers."""
+    return parse_cards(html, niche, "div.result", "a.business-name", "a.tl-website-cta[href]", ".phones")
+
+
+def page_for(day=None):
+    """Which results page to read tonight (1-5, rotating), so the same top 25 aren't re-read every night."""
+    import datetime as dt
+    return (day or dt.date.today()).toordinal() % 5 + 1
+
+
+def category_url(country, city, slug, page=1):
+    if country == "UAE":
+        return f"{BASE}/uae/{city_slug(city)}/{slug}"
+    if country == "UK":
+        q = f"?page={page}" if page > 1 else ""
+        return f"https://www.thomsonlocal.com/search/{slug}/{city_slug(city)}{q}"
+    if country == "Australia":
+        q = f"?page={page}" if page > 1 else ""
+        return f"https://www.truelocal.com.au/find/{slug}/{city_slug(city)}-{AU_STATE.get(city, 'nsw')}{q}"
+    return ""
+
+
+PARSERS = {"UAE": parse_listings, "UK": parse_thomson, "Australia": parse_truelocal}
+
+
 def businesses(country, city):
     """Tonight's directory results for one city (empty for countries without a directory)."""
     cats = config.DIRECTORY_CATEGORIES.get(country, [])
-    if not cats:
+    if not cats or country not in PARSERS:
         return []
     out, have = [], set()
+    page = page_for()
     for slug, niche in cats:
-        url = f"{BASE}/uae/{city_slug(city)}/{slug}"
+        url = category_url(country, city, slug, page)
         try:
             r = requests.get(url, headers=UA, timeout=30)
+            if r.status_code == 404 and page > 1:          # fewer pages than that: read page 1 instead
+                url = category_url(country, city, slug, 1)
+                r = requests.get(url, headers=UA, timeout=30)
         except requests.RequestException as e:
             print(f"[directory] {url}: {type(e).__name__}")
             continue
         if r.status_code != 200:
             print(f"[directory] {url}: HTTP {r.status_code}")
             continue
-        found = [b for b in parse_listings(r.text, niche) if b["website"] not in have]
+        found = [b for b in PARSERS[country](r.text, niche) if b["website"] not in have]
         have.update(b["website"] for b in found)
         out += found
         print(f"[directory] {city}/{slug}: {len(found)} businesses with a website")
