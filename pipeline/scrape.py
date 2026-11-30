@@ -87,17 +87,15 @@ def whatsapp_numbers(raws, country):
 
 
 def uae_style_mobiles(text, country):
-    """Mobile numbers that count as WhatsApp in this country (UAE: 05x / +971 5x), as 9715XXXXXXXX."""
+    """Mobile numbers that count as WhatsApp in this country (UAE 05x, UK 07x, AU 04x), as E.164 digits."""
     pattern = config.MOBILE_AS_WHATSAPP.get(country)
     if not pattern or not text:
         return []
     out = []
     for groups in re.findall(pattern, text):
-        digits = "".join(g for g in groups if g)
-        if len(digits) == 9:
-            n = "971" + digits
-            if n not in out:
-                out.append(n)
+        n = whatsapp_number(COUNTRY_CODE[country] + "".join(g for g in groups if g), country)
+        if n and n not in out:
+            out.append(n)
     return out
 
 

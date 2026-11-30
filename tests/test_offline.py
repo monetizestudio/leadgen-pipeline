@@ -373,7 +373,19 @@ def test_uae_mobiles_count_as_whatsapp():
     _, was, _ = scrape.extract_contacts(html, "https://fitout.ae", "UAE")
     assert was == ["971501234567", "971521112222", "971557654321"]   # landline and UK number ignored
     _, was_uk, _ = scrape.extract_contacts(html, "https://studio.co.uk", "UK")
-    assert was_uk == []                                               # only UAE uses this rule
+    assert was_uk == ["447700900123"]                                 # a UK site keeps only the UK mobile
+
+
+def test_uk_and_au_mobiles_count_as_whatsapp():
+    uk = ("Call 020 7946 0958 or mobile 07700 900123. Also +44 (0)7911 123 456, 0044 7400-123-456. "
+          "Order ref 1234077001234567 and tel:01632 960123")
+    _, was, _ = scrape.extract_contacts(uk, "https://studio.co.uk", "UK")
+    assert was == ["447700900123", "447911123456", "447400123456"]   # landlines and long digit runs ignored
+    au = "Office (02) 9374 4000. Mobile 0412 345 678, +61 423 456 789. ABN 51 824 753 556"
+    _, was_au, _ = scrape.extract_contacts(au, "https://studio.com.au", "Australia")
+    assert was_au == ["61412345678", "61423456789"]
+    _, was_us, _ = scrape.extract_contacts(uk + au, "https://studio.com", "US")
+    assert was_us == []                                               # US stays on email
 
 
 def test_uae_overflow_split_keeps_100(monkeypatch):

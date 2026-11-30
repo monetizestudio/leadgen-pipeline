@@ -174,8 +174,16 @@ COMPANY_NAME_NICHES = {
     # Turned off 27 Nov 2026: the name-regex search over every office=company was too slow on the free
     # Overpass servers and stalled the 26 Nov night run. Format: country -> [(regex, niche), ...]
 }
-# UAE businesses list a mobile number (05x / +971 5x) and use it for WhatsApp, often with no wa.me link
-MOBILE_AS_WHATSAPP = {"UAE": r"(?:\+|00)?971[\s.-]?\(?0?\)?[\s.-]?(5[024568])[\s.-]?(\d{3})[\s.-]?(\d{4})|\b0(5[024568])[\s.-]?(\d{3})[\s.-]?(\d{4})\b"}
+# Mobile numbers that count as WhatsApp, even with no wa.me link. Each pattern captures the national mobile
+# number without its leading 0 (UAE 5XXXXXXXX, UK 7XXXXXXXXX, AU 4XXXXXXXX); the country code is added after.
+# UAE since 25 Nov 2026. UK + Australia added 30 Nov 2026 (Azeem: "outreach using WhatsApp to everyone"):
+# a UK 07... or AU 04... mobile on the website or directory listing now sends the lead to the WhatsApp queue,
+# and email stays the fallback when there is no mobile (or after 2 failed WhatsApp sends). US stays email.
+MOBILE_AS_WHATSAPP = {
+    "UAE": r"(?<!\d)(?:\+|00)?971[\s.-]?\(?0?\)?[\s.-]?(5[024568])[\s.-]?(\d{3})[\s.-]?(\d{4})|\b0(5[024568])[\s.-]?(\d{3})[\s.-]?(\d{4})\b",
+    "UK": r"(?<!\d)(?:\+|00)44[\s.-]?\(?0?\)?[\s.-]?(7\d{3})[\s.-]?(\d{3})[\s.-]?(\d{3})(?!\d)|\b0(7\d{3})[\s.-]?(\d{3})[\s.-]?(\d{3})\b",
+    "Australia": r"(?<!\d)(?:\+|00)61[\s.-]?\(?0?\)?[\s.-]?(4\d{2})[\s.-]?(\d{3})[\s.-]?(\d{3})(?!\d)|\b0(4\d{2})[\s.-]?(\d{3})[\s.-]?(\d{3})\b",
+}
 CONTACT_PATHS_EXTRA = {"UAE": ["/en", "/en/contact", "/en/contact-us"]}   # many UAE sites are bilingual
 THIN_CHARS = {"UAE": 120}   # site text needed to judge fit (default 200); UAE sites are often image-heavy
 
