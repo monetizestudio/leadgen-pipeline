@@ -148,8 +148,8 @@ WEB_SEARCH = {
         ("home renovation contractor", "Remodeling"),
     ],
 }
-# Dedicated UAE directory (29 Nov 2026): Yellow Pages UAE category pages, checked BEFORE the map and Google
-# search. Format: country -> [(category slug on yellowpages-uae.com/uae/<city>/<slug>, Notion niche), ...]
+# Dedicated directories, checked BEFORE the map: UAE Yellow Pages (29 Nov 2026), UK Thomson Local and
+# Australia True Local (30 Nov 2026). Format: country -> [(category slug, Notion niche), ...]; see directory.py.
 DIRECTORY_CATEGORIES = {
     "UAE": [
         ("interior-decorators-and-designers", "Interior Design"),
@@ -160,6 +160,24 @@ DIRECTORY_CATEGORIES = {
         ("villa-renovation", "Remodeling"),
         ("architects", "Architecture"),
         ("real-estate", "Real Estate"),
+    ],
+    # 30 Nov 2026: Thomson Local, thomsonlocal.com/search/<slug>/<city>
+    "UK": [
+        ("interior-designers", "Interior Design"),
+        ("kitchen-planners-and-furnishers", "Kitchen & Bath"),
+        ("bathroom-design-and-installation", "Kitchen & Bath"),
+        ("architects", "Architecture"),
+        ("builders", "Remodeling"),
+        ("estate-agents", "Real Estate"),
+    ],
+    # 30 Nov 2026: True Local, truelocal.com.au/find/<slug>/<city>-<state>
+    "Australia": [
+        ("interior-designers", "Interior Design"),
+        ("kitchen-renovations", "Kitchen & Bath"),
+        ("bathroom-renovations", "Kitchen & Bath"),
+        ("architects", "Architecture"),
+        ("home-renovations", "Remodeling"),
+        ("real-estate-agents", "Real Estate"),
     ],
 }
 # "web" (Gemini Google Search) is OFF: the free Gemini key returns HTTP 429 for search grounding (29 Nov test),
@@ -174,8 +192,16 @@ COMPANY_NAME_NICHES = {
     # Turned off 27 Nov 2026: the name-regex search over every office=company was too slow on the free
     # Overpass servers and stalled the 26 Nov night run. Format: country -> [(regex, niche), ...]
 }
-# UAE businesses list a mobile number (05x / +971 5x) and use it for WhatsApp, often with no wa.me link
-MOBILE_AS_WHATSAPP = {"UAE": r"(?:\+|00)?971[\s.-]?\(?0?\)?[\s.-]?(5[024568])[\s.-]?(\d{3})[\s.-]?(\d{4})|\b0(5[024568])[\s.-]?(\d{3})[\s.-]?(\d{4})\b"}
+# Mobile numbers that count as WhatsApp, even with no wa.me link. Each pattern captures the national mobile
+# number without its leading 0 (UAE 5XXXXXXXX, UK 7XXXXXXXXX, AU 4XXXXXXXX); the country code is added after.
+# UAE since 25 Nov 2026. UK + Australia added 30 Nov 2026 (Azeem: "outreach using WhatsApp to everyone"):
+# a UK 07... or AU 04... mobile on the website or directory listing now sends the lead to the WhatsApp queue,
+# and email stays the fallback when there is no mobile (or after 2 failed WhatsApp sends). US stays email.
+MOBILE_AS_WHATSAPP = {
+    "UAE": r"(?<!\d)(?:\+|00)?971[\s.-]?\(?0?\)?[\s.-]?(5[024568])[\s.-]?(\d{3})[\s.-]?(\d{4})|\b0(5[024568])[\s.-]?(\d{3})[\s.-]?(\d{4})\b",
+    "UK": r"(?<!\d)(?:\+|00)44[\s.-]?\(?0?\)?[\s.-]?(7\d{3})[\s.-]?(\d{3})[\s.-]?(\d{3})(?!\d)|\b0(7\d{3})[\s.-]?(\d{3})[\s.-]?(\d{3})\b",
+    "Australia": r"(?<!\d)(?:\+|00)61[\s.-]?\(?0?\)?[\s.-]?(4\d{2})[\s.-]?(\d{3})[\s.-]?(\d{3})(?!\d)|\b0(4\d{2})[\s.-]?(\d{3})[\s.-]?(\d{3})\b",
+}
 CONTACT_PATHS_EXTRA = {"UAE": ["/en", "/en/contact", "/en/contact-us"]}   # many UAE sites are bilingual
 THIN_CHARS = {"UAE": 120}   # site text needed to judge fit (default 200); UAE sites are often image-heavy
 
@@ -237,7 +263,9 @@ EMAIL_3 = ("Hi {first_name}, last note from me. If marketing isn't a priority ri
 
 WHATSAPP_1 = ("Hi {first_name}, Azeem here from Monetize Studio. Came across {company}. {observation} "
               "We make project/property videos and run Meta ads for {niche} businesses. "
-              "Would you like an audit of how you could win more enquiries online? Just reply yes.")
+              "Would you like an audit of how you could win more enquiries online? Just reply yes. "
+              "(Not for you? Reply stop and I won't message again.)")
+# Opt-out line added 30 Nov 2026: people who block or report a cold message are what gets a WhatsApp number banned.
 
 FOLLOWUP_GAP_DAYS = {2: 3, 3: 4}   # touch number -> days after previous touch
 
