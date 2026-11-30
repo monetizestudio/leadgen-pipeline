@@ -245,7 +245,9 @@ EMAIL_3 = ("Hi {first_name}, last note from me. If marketing isn't a priority ri
 
 WHATSAPP_1 = ("Hi {first_name}, Azeem here from Monetize Studio. Came across {company}. {observation} "
               "We make project/property videos and run Meta ads for {niche} businesses. "
-              "Would you like an audit of how you could win more enquiries online? Just reply yes.")
+              "Would you like an audit of how you could win more enquiries online? Just reply yes. "
+              "(Not for you? Reply stop and I won't message again.)")
+# Opt-out line added 30 Nov 2026: people who block or report a cold message are what gets a WhatsApp number banned.
 
 FOLLOWUP_GAP_DAYS = {2: 3, 3: 4}   # touch number -> days after previous touch
 
