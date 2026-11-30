@@ -82,12 +82,14 @@ def _own_site(href):
     return href.startswith("http") and not any(h in href.lower() for h in OWN_HOSTS)
 
 
-def parse_cards(html, niche, card_sel, name_sel, site_sel, phone_sel):
-    """Generic listing-card parser: name, own website and phone text from each card."""
+def parse_cards(html, niche, card_sel, name_sel, site_sel, phone_sel, keep=None):
+    """Generic listing-card parser: name, own website and phone text from each card (keep(card) filters)."""
     from .scrape import normalize_site
     soup = BeautifulSoup(html, "html.parser")
     out, seen = [], set()
     for card in soup.select(card_sel):
+        if keep and not keep(card):
+            continue
         n = card.select_one(name_sel)
         name = n.get_text(" ", strip=True) if n else ""
         site = next((a["href"] for a in card.select(site_sel) if a.get("href") and _own_site(a["href"])), "")
@@ -109,9 +111,23 @@ def parse_thomson(html, niche):
                        "[data-yext=phone]")
 
 
+# True Local mixes paid ads from other trades into results (recruiters, universities on an interior-design
+# page, 30 Nov live test). A card is kept only when its own category list mentions one of our niches.
+NICHE_CATEGORY_WORDS = ("interior", "kitchen", "bathroom", "architect", "renovat", "builder", "building",
+                        "real estate", "property", "joiner", "cabinet", "tiles", "design", "decorat")
+
+
+def _truelocal_in_niche(card):
+    cats = card.select_one(".categories")
+    if not cats:
+        return True
+    return any(w in cats.get_text(" ", strip=True).lower() for w in NICHE_CATEGORY_WORDS)
+
+
 def parse_truelocal(html, niche):
     """True Local (Australia) search page -> businesses with their own website + listed phone numbers."""
-    return parse_cards(html, niche, "div.result", "a.business-name", "a.tl-website-cta[href]", ".phones")
+    return parse_cards(html, niche, "div.result", "a.business-name", "a.tl-website-cta[href]", ".phones",
+                       keep=_truelocal_in_niche)
 
 
 def page_for(day=None):

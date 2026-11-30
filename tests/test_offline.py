@@ -625,3 +625,42 @@ def test_yes_to_audit_gets_call_offer():
     assert "your socials (Instagram, Facebook and LinkedIn)" in body and "your website (clamroc.com.au)" in body
     assert "double your sales" in body and "\n\nhttps://calendly.com/x/30min\n\n" in body
     assert "your social media presence" in audit.call_offer_email("Sam", [], "", "L", "Azeem")
+
+
+# ---------- 30 Nov 2026: UK (Thomson Local) and Australia (True Local) directories ----------
+def test_thomson_local_parse():
+    from pipeline import directory
+    html = """<ul><li class="listing clearFix " data-listing-type="free"><ul class="listingHeader">
+    <li class="listingHeadLink blue1BG website"><div class="spacer"><a href="http://www.helmanis.co.uk" target="_blank">Website</a></div></li></ul>
+    <div class="details"><a class="name" href="/search/interior-designers/london/helmanis/3398538/07966197387">
+    <h2 class="businessName" itemprop="name">Helmanis</h2></a>
+    <a href="tel:07966197387" class="phoneCont">07966 197387</a><div class="phoneCont" data-yext="phone">07966 197387</div></div></li>
+    <li class="listing clearFix "><ul class="listingHeader"><li class="website"><span class="disabled">Website</span></li></ul>
+    <h2 class="businessName">No Site Ltd</h2><a href="tel:02071002965">020 7100 2965</a></li></ul>"""
+    got = directory.parse_thomson(html, "Interior Design")
+    assert [b["name"] for b in got] == ["Helmanis"] and got[0]["website"] == "https://helmanis.co.uk"
+    assert scrape.whatsapp_numbers(got[0]["osm_whatsapp"], "UK") == ["447966197387"]
+    assert directory.category_url("UK", "London", "architects", 3) == \
+        "https://www.thomsonlocal.com/search/architects/london?page=3"
+
+
+def test_truelocal_parse():
+    from pipeline import directory
+    html = """<div class="result" id="lid-1"><div class="v-card"><h2 class="n"><a class="business-name" href="/x/tlp/a-1">
+    <span>Affective Building Services</span></a></h2><div class="listing-ctas">
+    <a class="srp-cta-link serpbpp-cta tl-website-cta" href="https://affectivebuilding.com.au">Visit Website</a></div>
+    <div class="phones phone primary">(02) 9674 3380</div></div></div>
+    <div class="result" id="lid-2"><h2 class="n"><a class="business-name" href="/y"><span>Mettro Interiors</span></a></h2>
+    <a class="tl-website-cta" href="http://www.mettro.com.au">Visit Website</a><div class="phones phone primary">0421 756 841</div></div>
+    <div class="result" id="lid-4"><a class="business-name"><span>TalentCode HR</span></a>
+    <div class="categories"><a>Recruitment Agencies</a></div>
+    <a class="tl-website-cta" href="https://talentcodehr.com.au">x</a><div class="phones">0400 111 222</div></div>
+    <div class="result" id="lid-3"><a class="business-name"><span>Ad Only</span></a>
+    <a class="tl-website-cta" href="https://www.yellow.com.au/product">x</a></div>"""
+    got = directory.parse_truelocal(html, "Interior Design")
+    assert [b["name"] for b in got] == ["Affective Building Services", "Mettro Interiors"]
+    assert scrape.whatsapp_numbers(got[0]["osm_whatsapp"], "Australia") == []          # landline -> email
+    assert scrape.whatsapp_numbers(got[1]["osm_whatsapp"], "Australia") == ["61421756841"]
+    assert directory.category_url("Australia", "Gold Coast", "architects") == \
+        "https://www.truelocal.com.au/find/architects/gold-coast-qld"
+    assert 1 <= directory.page_for() <= 5
