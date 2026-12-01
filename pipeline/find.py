@@ -49,12 +49,39 @@ def tonight_cities():
     return [c for r in config.SEARCH_COUNTRIES for c in region_cities(r)]
 
 
-def queued_ready(region):
-    """Leads waiting to be counted toward a region's daily 25 (email or WhatsApp)."""
-    return len(notion.query(config.LEADS_DB, {"and": [
-        {"or": [{"property": "Country", "select": {"equals": c}} for c in config.REGIONS[region]]},
-        {"property": "Status", "select": {"equals": "Queued"}},
-        {"property": "Outreach day", "date": {"is_empty": True}}]}))
+def queued_ready(region, channel=None):
+    """Leads waiting to be counted toward a region's daily 25 (email or WhatsApp, or just one channel)."""
+    f = [{"or": [{"property": "Country", "select": {"equals": c}} for c in config.REGIONS[region]]},
+         {"property": "Status", "select": {"equals": "Queued"}},
+         {"property": "Outreach day", "date": {"is_empty": True}}]
+    if channel:
+        f.append({"property": "Channel", "select": {"equals": channel}})
+    return len(notion.query(config.LEADS_DB, {"and": f}))
+
+
+def region_need(region, per_day, ready_wa, ready_email, email_room_per_day):
+    """(leads to find tonight, room for new email leads or None = no limit).
+
+    Without a warm-up every queued lead counts. During the warm-up (1 Dec 2026 fix) a region can only send
+    ~3 first emails a day, so queued email leads count only up to QUEUE_DAYS x that, and new email leads only
+    fill the room left. Before this, 50 queued email leads that could not be sent made the finder think UK and
+    Australia were fully stocked, it stopped looking, and their daily contacts fell from ~30 to 3-12.
+    Regions where mobiles don't count as WhatsApp (US/Canada) can only be stocked with email leads."""
+    target = per_day * config.QUEUE_DAYS
+    if email_room_per_day is None:
+        return max(0, target - ready_wa - ready_email), None
+    email_target = email_room_per_day * config.QUEUE_DAYS
+    email_room = max(0, email_target - ready_email)
+    if not any(c in config.MOBILE_AS_WHATSAPP for c in config.REGIONS[region]):
+        return email_room, email_room
+    return max(0, target - ready_wa - min(ready_email, email_target)), email_room
+
+
+def mobile_first(businesses, country):
+    """Directory listings that already show a mobile (= WhatsApp) go to the front of the queue (stable)."""
+    if country not in config.MOBILE_AS_WHATSAPP:
+        return businesses
+    return sorted(businesses, key=lambda b: 0 if scrape.whatsapp_numbers(b.get("osm_whatsapp", []), country) else 1)
 
 
 def build_props(lead, res, contacts):
@@ -89,8 +116,9 @@ def build_props(lead, res, contacts):
 class Region:
     """Search state for one region during the night."""
 
-    def __init__(self, name, need):
+    def __init__(self, name, need, email_room=None):
         self.name, self.need = name, need
+        self.email_room = email_room   # None = every email lead counts; else only this many (warm-up)
         self.cities = region_cities(name)
         self.passes = [config.SEARCH_RADIUS_M, config.WIDE_RADIUS_M]
         self.queue = []          # (country, city, business) still to check
@@ -101,7 +129,8 @@ class Region:
 
     @property
     def short(self):
-        return max(0, self.need - self.c["email"] - self.c["whatsapp"])
+        email = self.c["email"] if self.email_room is None else min(self.c["email"], self.email_room)
+        return max(0, self.need - email - self.c["whatsapp"])
 
     def refill(self, seen, out_of_time=lambda: False):
         """Load the next city's businesses. False when every city (both radii) is used up."""
@@ -118,6 +147,9 @@ class Region:
             found = []
             if first_pass and "directory" in config.SOURCES:   # dedicated directory first (UAE: Yellow Pages)
                 found = directory.businesses(country, city)
+            elif "directory" in config.SOURCES:          # wide pass: the directory's next pages
+                found = directory.businesses(country, city, pass_no=1)
+            if found:
                 self.c["directory"] = self.c.get("directory", 0) + len(found)
             if "map" in config.SOURCES:
                 try:
@@ -131,7 +163,7 @@ class Region:
             found = [b for b in found + web if not (b["website"] in have or have.add(b["website"]))]
             if not found:
                 continue
-            fresh = [b for b in found if b["website"] not in seen]
+            fresh = mobile_first([b for b in found if b["website"] not in seen], country)
             print(f"{self.name}/{city} ({self.passes[0] // 1000} km): {len(found)} with websites "
                   f"({len(web)} from web search), {len(fresh)} new")
             self.c["cities"] += 1
@@ -145,7 +177,9 @@ class Region:
         s = (f"{self.name.upper()}: {c['email'] + c['whatsapp']}/{self.need} leads ({c['whatsapp']} WhatsApp, {c['email']} email). "
              f"{c['cities']} cities > {c['found']} businesses > {c['checked']} checked > "
              f"{c['had_contact']} had contact ({c.get('directory', 0)} from the directory, {c.get('web', 0)} from web search). Rejected: {rej}; no contact {c['no_contact']}, "
-             f"thin {c['thin']}, already in Leads {c['duplicate']}.")
+             f"thin {c['thin']}, already in Leads {c['duplicate']}"
+             + (f", email-only skipped (warm-up queue full) {c.get('email_full', 0)}" if self.email_room is not None else "")
+             + ".")
         if self.errors:
             s += f" Cities failed: {len(self.errors)} (e.g. {self.errors[0]})"
         return s
@@ -177,6 +211,9 @@ def check_one(reg, country, city, biz, seen):
         notion.log_checked(lead, "No contact", "No email or WhatsApp on website or map listing")
         return
     c["had_contact"] += 1
+    if not has_w and reg.email_room is not None and c["email"] >= reg.email_room:
+        c["email_full"] = c.get("email_full", 0) + 1   # warm-up: email queue full, keep for a later night
+        return
     if len(site["text"]) < config.THIN_CHARS.get(country, 200):
         c["thin"] += 1
         notion.log_checked(lead, "Thin website", "Website had too little text to judge", has_e, has_w)
@@ -197,7 +234,6 @@ def check_one(reg, country, city, biz, seen):
 
 def run(limit=None, only=None):
     started = time.time()
-    target = config.QUEUE_DAYS
     regions = []
     try:  # today's UAE gap is the best guess for tomorrow's: stock the other regions to cover it
         uae_gap = send.uae_shortfall()
@@ -205,10 +241,13 @@ def run(limit=None, only=None):
         uae_gap = 0
         print(f"UAE shortfall check failed: {config.redact(e)[:120]}")
     for name, per_day in config.REGION_DAILY_NEW.items():
-        have = queued_ready(name)
+        ready_wa, ready_email = queued_ready(name, "WhatsApp"), queued_ready(name, "Email")
         per_day += send.overflow_share(name, uae_gap)
-        regions.append(Region(name, max(0, per_day * target - have) if not only or name == only else 0))
-        print(f"{name}: {have} leads ready, need {regions[-1].need} more")
+        room = config.first_email_room(config.region_today(name))
+        need, email_room = region_need(name, per_day, ready_wa, ready_email, room)
+        regions.append(Region(name, need if not only or name == only else 0, email_room))
+        print(f"{name}: {ready_wa} WhatsApp + {ready_email} email leads ready, need {need} more"
+              + (f" (warm-up: at most {email_room} of them email)" if email_room is not None else ""))
     if limit:  # test run: spread a small total across regions
         active_n = len([r for r in regions if r.need]) or 1
         for r in regions:

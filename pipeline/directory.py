@@ -136,6 +136,15 @@ def page_for(day=None):
     return (day or dt.date.today()).toordinal() % 5 + 1
 
 
+def pages_for(country, pass_no=0, day=None):
+    """Tonight's results pages for this country: DIRECTORY_PAGES of them in a row, starting at the nightly
+    rotation (pass 1, the wide pass, reads the pages after those). Wraps within 1..DIRECTORY_MAX_PAGE."""
+    n = config.DIRECTORY_PAGES.get(country, 1)
+    top = max(config.DIRECTORY_MAX_PAGE, n)
+    start = page_for(day) - 1 + pass_no * n
+    return [(start + i) % top + 1 for i in range(n)]
+
+
 def category_url(country, city, slug, page=1):
     if country == "UAE":
         return f"{BASE}/uae/{city_slug(city)}/{slug}"
@@ -151,29 +160,49 @@ def category_url(country, city, slug, page=1):
 PARSERS = {"UAE": parse_listings, "UK": parse_thomson, "Australia": parse_truelocal}
 
 
-def businesses(country, city):
-    """Tonight's directory results for one city (empty for countries without a directory)."""
+def _get(url):
+    try:
+        return requests.get(url, headers=UA, timeout=30)
+    except requests.RequestException as e:
+        print(f"[directory] {url}: {type(e).__name__}")
+        return None
+
+
+def businesses(country, city, pass_no=0):
+    """Tonight's directory results for one city (empty for countries without a directory).
+    pass_no 0 = first pages, 1 = the next pages (the wide second pass)."""
     cats = config.DIRECTORY_CATEGORIES.get(country, [])
     if not cats or country not in PARSERS:
         return []
+    if country == "UAE" and pass_no:            # Yellow Pages UAE category pages have no paging
+        return []
     out, have = [], set()
-    page = page_for()
+    pages = pages_for(country, pass_no)
     for slug, niche in cats:
-        url = category_url(country, city, slug, page)
-        try:
-            r = requests.get(url, headers=UA, timeout=30)
-            if r.status_code == 404 and page > 1:          # fewer pages than that: read page 1 instead
-                url = category_url(country, city, slug, 1)
-                r = requests.get(url, headers=UA, timeout=30)
-        except requests.RequestException as e:
-            print(f"[directory] {url}: {type(e).__name__}")
-            continue
-        if r.status_code != 200:
-            print(f"[directory] {url}: HTTP {r.status_code}")
-            continue
-        found = [b for b in PARSERS[country](r.text, niche) if b["website"] not in have]
-        have.update(b["website"] for b in found)
-        out += found
-        print(f"[directory] {city}/{slug}: {len(found)} businesses with a website")
-        time.sleep(3)                           # polite: one page every few seconds
+        got = 0
+        for page in pages:
+            url = category_url(country, city, slug, page)
+            r = _get(url)
+            if r is not None and r.status_code == 404 and page > 1:
+                continue                        # fewer pages than that for this city/category
+            if r is None or r.status_code != 200:
+                if r is not None:
+                    print(f"[directory] {url}: HTTP {r.status_code}")
+                continue
+            found = [b for b in PARSERS[country](r.text, niche) if b["website"] not in have]
+            have.update(b["website"] for b in found)
+            out += found
+            got += len(found)
+            time.sleep(3)                       # polite: one page every few seconds
+            if country == "UAE":
+                break                           # UAE: one page per category (no paging)
+        if not got and pass_no == 0 and 1 not in pages:   # short category: its later pages don't exist
+            r = _get(category_url(country, city, slug, 1))
+            if r is not None and r.status_code == 200:
+                found = [b for b in PARSERS[country](r.text, niche) if b["website"] not in have]
+                have.update(b["website"] for b in found)
+                out += found
+                got = len(found)
+                time.sleep(3)
+        print(f"[directory] {city}/{slug} pages {pages}: {got} businesses with a website")
     return out
