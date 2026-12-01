@@ -664,3 +664,33 @@ def test_truelocal_parse():
     assert directory.category_url("Australia", "Gold Coast", "architects") == \
         "https://www.truelocal.com.au/find/architects/gold-coast-qld"
     assert 1 <= directory.page_for() <= 5
+
+
+def test_warmup_does_not_stop_whatsapp_search():
+    """1 Dec 2026: 50 queued email leads (unsendable under the warm-up) made UK/AU look fully stocked."""
+    import datetime as dt
+    assert config.first_email_room(dt.date(2026, 12, 1)) == 3        # cap 5, follow-ups may take 2
+    # no warm-up: every queued lead counts, as before
+    assert find.region_need("uk", 25, 5, 45, None) == (0, None)
+    # warm-up: only 6 of the 45 queued email leads count -> look for 39 more, none of them email
+    assert find.region_need("uk", 25, 5, 45, 3) == (39, 0)
+    assert find.region_need("australia", 25, 0, 2, 3) == (48, 4)
+    # US/Canada can't use WhatsApp: only fill the email room
+    assert find.region_need("na", 25, 0, 50, 3) == (0, 0)
+    assert find.region_need("na", 25, 0, 1, 3) == (5, 5)
+    r = find.Region("uk", 10, email_room=2)
+    r.c["email"], r.c["whatsapp"] = 7, 3
+    assert r.short == 5                                               # only 2 of the 7 emails count
+
+
+def test_directory_pages_and_mobile_first():
+    import datetime as dt
+    from pipeline import directory
+    day = dt.date(2026, 12, 1)
+    first, wide = directory.pages_for("UK", 0, day), directory.pages_for("UK", 1, day)
+    assert len(first) == 3 and len(wide) == 3 and not set(first) & set(wide)
+    assert all(1 <= p <= config.DIRECTORY_MAX_PAGE for p in first + wide)
+    assert len(directory.pages_for("UAE", 0, day)) == 1
+    bs = [{"name": "Land", "osm_whatsapp": ["020 7946 0000"]}, {"name": "Mob", "osm_whatsapp": ["07700 900123"]}]
+    assert [b["name"] for b in find.mobile_first(bs, "UK")] == ["Mob", "Land"]
+    assert [b["name"] for b in find.mobile_first(bs, "US")] == ["Land", "Mob"]

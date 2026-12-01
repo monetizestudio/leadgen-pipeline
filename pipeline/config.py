@@ -67,6 +67,16 @@ def warmup_cap(today):
         if day < until:
             return cap
     return None
+
+
+def first_email_room(today):
+    """First emails one region can send per day under the warm-up (follow-ups may take their share first),
+    or None when there is no warm-up cap. 1 Dec 2026: the finder stocks email leads only up to this, so a
+    capped inbox no longer makes it stop looking for WhatsApp leads (see find.run)."""
+    cap = warmup_cap(today)
+    if cap is None:
+        return None
+    return cap - int(cap * WARMUP_FOLLOWUP_SHARE)
 GEMINI_DELAY_SEC = 7          # pause between AI calls (free tier rate limit)
 
 # ---------- Countries and cities (rotated each night) ----------
@@ -150,6 +160,11 @@ WEB_SEARCH = {
 }
 # Dedicated directories, checked BEFORE the map: UAE Yellow Pages (29 Nov 2026), UK Thomson Local and
 # Australia True Local (30 Nov 2026). Format: country -> [(category slug, Notion niche), ...]; see directory.py.
+# Results pages read per category per city per night (1 Dec 2026: UK/AU need ~20 WhatsApp leads a day each while
+# the email warm-up holds emails to ~3 a day, and one page gave only 2-9 WhatsApp leads a night). The wide second
+# pass reads the next pages. Pages rotate over 1-DIRECTORY_MAX_PAGE so each night reads different names.
+DIRECTORY_PAGES = {"UAE": 1, "UK": 3, "Australia": 3}
+DIRECTORY_MAX_PAGE = 10
 DIRECTORY_CATEGORIES = {
     "UAE": [
         ("interior-decorators-and-designers", "Interior Design"),
