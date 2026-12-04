@@ -26,6 +26,20 @@ LEADS_DB = "41e3ff41f39f81bc9a1cc6646c5ba814"
 RUNS_DB = "41e3ff41f39f8162bed5f2011e55ae06"
 CHECKED_DB = "41e3ff41f39f814ea83dc87b7123cc2f"   # audit log: every business checked
 
+# ---------- WhatsApp only (Azeem, 4 Dec 2026) ----------
+# "We're completely stopping email. Only leads that have a WhatsApp number, and we only WhatsApp them."
+# True: the finder keeps ONLY businesses with a WhatsApp mobile (email-only ones are logged and skipped before
+# the AI check), no cold email or email follow-up is ever sent (send.py stops at once), and a reply to an old
+# email is NOT answered automatically: it is marked Replied and handed to Azeem with a loud ping.
+# False brings the old email pipeline back exactly as it was.
+WHATSAPP_ONLY = True
+# Azeem's final spec (4 Dec 2026): EVERY night 25 NEW WhatsApp leads per region (UK, US, UAE, Australia = 100),
+# however many businesses that takes. A night run that hits the GitHub time limit while a region is still short
+# starts itself again ("round" 1, 2...) reading the next directory pages, up to FIND_MAX_ROUNDS runs per night.
+FIND_MAX_ROUNDS = 3
+WA_FIND_TIME_LIMIT_MIN = 320  # per run in WhatsApp mode (job timeout 350; GitHub's hard cap is 360)
+WA_MAX_CANDIDATES = 8000      # businesses checked per run in WhatsApp mode (no real cap: keep going until 25 each)
+
 # ---------- Targets ----------
 # Azeem's target (23 Nov 2026): 100 first emails SENT every day, 25 per region.
 # The finder qualifies as many businesses as it takes to keep every region stocked.
@@ -163,18 +177,28 @@ WEB_SEARCH = {
 # Results pages read per category per city per night (1 Dec 2026: UK/AU need ~20 WhatsApp leads a day each while
 # the email warm-up holds emails to ~3 a day, and one page gave only 2-9 WhatsApp leads a night). The wide second
 # pass reads the next pages. Pages rotate over 1-DIRECTORY_MAX_PAGE so each night reads different names.
-DIRECTORY_PAGES = {"UAE": 1, "UK": 3, "Australia": 3}
-DIRECTORY_MAX_PAGE = 10
+DIRECTORY_PAGES = {"UAE": 3, "UK": 3, "Australia": 3}
+DIRECTORY_DELAY_SEC = 4        # pause between directory pages (a 1 s pace got Yellow Pages UAE to refuse us)
+DIRECTORY_MAX_PAGE = 30       # 4 Dec 2026: was 10; continuation rounds read further pages
 DIRECTORY_CATEGORIES = {
+    # 4 Dec 2026: Yellow Pages UAE has 6-15 result pages per category in Dubai (probe), but only page 1 was
+    # ever read, so every night re-checked the same ~170 businesses. Now pages rotate like UK/AU, listings
+    # without a website but with a 05x mobile count, and more categories are read ("real-estate" was a dead slug).
     "UAE": [
         ("interior-decorators-and-designers", "Interior Design"),
         ("interior-designers-and-consultants", "Interior Design"),
         ("interior-fitouts", "Interior Design"),
         ("fitout-contractors", "Interior Design"),
+        ("fitout-company", "Interior Design"),
+        ("interior-company", "Interior Design"),
+        ("carpenters-and-joiners", "Interior Design"),
+        ("kitchen-cabinets", "Kitchen & Bath"),
         ("kitchens", "Kitchen & Bath"),
         ("villa-renovation", "Remodeling"),
+        ("villa-renovation-dubai", "Remodeling"),
+        ("landscaping", "Remodeling"),
         ("architects", "Architecture"),
-        ("real-estate", "Real Estate"),
+        ("real-estate-broker", "Real Estate"),
     ],
     # 30 Nov 2026: Thomson Local, thomsonlocal.com/search/<slug>/<city>
     "UK": [
@@ -215,8 +239,15 @@ COMPANY_NAME_NICHES = {
 MOBILE_AS_WHATSAPP = {
     "UAE": r"(?<!\d)(?:\+|00)?971[\s.-]?\(?0?\)?[\s.-]?(5[024568])[\s.-]?(\d{3})[\s.-]?(\d{4})|\b0(5[024568])[\s.-]?(\d{3})[\s.-]?(\d{4})\b",
     "UK": r"(?<!\d)(?:\+|00)44[\s.-]?\(?0?\)?[\s.-]?(7\d{3})[\s.-]?(\d{3})[\s.-]?(\d{3})(?!\d)|\b0(7\d{3})[\s.-]?(\d{3})[\s.-]?(\d{3})\b",
+    # 4 Dec 2026 (Azeem: 25 WhatsApp leads a night from the US too): US/Canada mobiles can't be told from office
+    # lines by the number, so ANY listed US/Canada business number (not toll-free) is kept as a WhatsApp
+    # candidate. The laptop sender checks each one on WhatsApp Web before sending and marks the ones that aren't
+    # on WhatsApp "Not on WhatsApp" (nothing is sent to them). Leads get "WhatsApp unverified" in Fit notes.
+    "US": r"(?<![\d-])(?:\+?1[\s.-]?)?\(?([2-9]\d{2})\)?[\s.-]([2-9]\d{2})[\s.-](\d{4})(?![\d-])|tel:\+?1?([2-9]\d{2})([2-9]\d{2})(\d{4})(?!\d)",
+    "Canada": r"(?<![\d-])(?:\+?1[\s.-]?)?\(?([2-9]\d{2})\)?[\s.-]([2-9]\d{2})[\s.-](\d{4})(?![\d-])|tel:\+?1?([2-9]\d{2})([2-9]\d{2})(\d{4})(?!\d)",
     "Australia": r"(?<!\d)(?:\+|00)61[\s.-]?\(?0?\)?[\s.-]?(4\d{2})[\s.-]?(\d{3})[\s.-]?(\d{3})(?!\d)|\b0(4\d{2})[\s.-]?(\d{3})[\s.-]?(\d{3})\b",
 }
+UNVERIFIED_WHATSAPP = {"US", "Canada"}   # numbers that may not be on WhatsApp: the sender checks them first
 CONTACT_PATHS_EXTRA = {"UAE": ["/en", "/en/contact", "/en/contact-us"]}   # many UAE sites are bilingual
 THIN_CHARS = {"UAE": 120}   # site text needed to judge fit (default 200); UAE sites are often image-heavy
 

@@ -17,15 +17,27 @@ on:
         description: "Test only: lead sources, comma separated (directory,map,web). Blank = directory,map"
         required: false
         default: ""
+      round:
+        description: "Set automatically: continuation round of tonight's search (blank = first run)"
+        required: false
+        default: ""
+      night:
+        description: "Set automatically: date tonight's search started"
+        required: false
+        default: ""
 
 concurrency:
   group: find-leads
   cancel-in-progress: false
 
+permissions:
+  contents: read
+  actions: write      # lets a run that is still short of 25 WhatsApp leads per region start the next round
+
 jobs:
   find:
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 350
     env:
       NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -45,4 +57,14 @@ jobs:
       - name: Offline tests
         run: python -m pytest -q tests
       - name: Find leads
-        run: python -m pipeline.find --limit "${{ github.event.inputs.limit || '0' }}" --region "${{ github.event.inputs.region || '' }}"
+        run: python -m pipeline.find --limit "${{ github.event.inputs.limit || '0' }}" --region "${{ github.event.inputs.region || '' }}" --round "${{ github.event.inputs.round || '0' }}" --night "${{ github.event.inputs.night || '' }}"
+      - name: Start the next round if a region is still short of 25
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f find_continue.txt ]; then
+            read ROUND NIGHT < find_continue.txt
+            echo "Still short: starting round $ROUND for night $NIGHT"
+            gh workflow run find.yml --ref "${{ github.ref_name }}" -f round="$ROUND" -f night="$NIGHT"
+          fi

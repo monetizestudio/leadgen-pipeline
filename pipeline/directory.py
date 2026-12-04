@@ -24,6 +24,8 @@ BASE = "https://www.yellowpages-uae.com"
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
                     "Chrome/120.0 Safari/537.36"}
 PROFILE_RE = re.compile(r"^/[a-z0-9-]+-\d{4,}$")
+_blocked = set()      # directories that refused us tonight (HTTP 403/429): not asked again this run
+_read = set()         # result pages already read this run (Dubai Marina searches Dubai's pages too)
 SKIP_HOSTS = ("yellowpages-uae", "facebook.", "instagram.", "linkedin.", "youtube.", "wa.me", "whatsapp",
               "google.", "twitter.", "x.com", "tiktok.", "pinterest.")
 
@@ -40,33 +42,55 @@ def clean_name(raw):
 
 
 def parse_listings(html, niche):
-    """Category page HTML -> businesses: name, own website, niche, mobile numbers from the listing."""
+    """Category page HTML -> businesses: name, website, niche, mobile numbers from the listing card.
+
+    4 Dec 2026: every listing card counts, not only cards with a "Website" button. A card with a 05x mobile
+    but no website of its own is kept too (about 4 in 10 UAE listings): its Yellow Pages profile URL stands in
+    for the website (used to avoid duplicates) and the card text (established year, description, location) is
+    what the AI judges, in "profile_text". Cards with neither a website nor a mobile are dropped."""
+    from .scrape import normalize_site
     soup = BeautifulSoup(html, "html.parser")
     out, seen = [], set()
-    for btn in soup.select("[data-url]"):
-        site = (btn.get("data-url") or "").strip()
-        if not site.startswith("http") or any(h in site.lower() for h in SKIP_HOSTS):
-            continue
-        box, name = btn, ""
-        for _ in range(8):                      # climb to the listing card that holds the company name
+    anchors = {}
+    for a in soup.find_all("a", href=True):
+        href = a["href"].replace(BASE, "")
+        if PROFILE_RE.match(href) and a.get_text(strip=True) and href not in anchors:
+            anchors[href] = a
+    for href, a in anchors.items():
+        card = None
+        box = a
+        for _ in range(10):                     # the largest ancestor that holds only this one listing
             box = box.parent
             if box is None:
                 break
-            a = next((a for a in box.find_all("a", href=True)
-                      if PROFILE_RE.match(a["href"]) and a.get_text(strip=True)), None)
-            if a:
-                name = clean_name(a.get_text(" ", strip=True))
+            hrefs = {x["href"].replace(BASE, "") for x in box.find_all("a", href=True)
+                     if PROFILE_RE.match(x["href"].replace(BASE, ""))}
+            if hrefs - {href}:
                 break
-        if not name or box is None:
+            card = box
+        if card is None:
             continue
-        from .scrape import normalize_site
-        site = normalize_site(site)
-        if site in seen:
+        name = clean_name(a.get_text(" ", strip=True))
+        if not name:
             continue
-        seen.add(site)
-        text = box.get_text(" ", strip=True)
-        out.append({"name": name, "website": site, "niche": niche, "osm_email": "",
-                    "osm_whatsapp": re.findall(r"\b0?5[024568][\s-]?\d{3}[\s-]?\d{4}\b", text)})
+        text = " ".join(card.get_text(" ", strip=True).split())
+        tels = " ".join(x["href"][4:] for x in card.select('a[href^="tel:"]'))
+        mobiles = re.findall(r"(?:\+971|00971)?\s?0?5[024568][\s-]?\d{3}[\s-]?\d{4}\b", tels + " " + text)
+        site = next((b.get("data-url").strip() for b in card.select("[data-url]")
+                     if (b.get("data-url") or "").strip().startswith("http")
+                     and not any(h in b.get("data-url").lower() for h in SKIP_HOSTS)), "")
+        biz = {"name": name, "niche": niche, "osm_email": "", "osm_whatsapp": mobiles}
+        if site:
+            biz["website"] = normalize_site(site)
+        elif mobiles:
+            biz["website"] = BASE + href
+            biz["profile_text"] = f"{name}. {text}"[:3000]
+        else:
+            continue
+        if biz["website"] in seen:
+            continue
+        seen.add(biz["website"])
+        out.append(biz)
     return out
 
 
@@ -136,18 +160,22 @@ def page_for(day=None):
     return (day or dt.date.today()).toordinal() % 5 + 1
 
 
+ROUND = 0   # find.run sets this: continuation rounds of the same night read further pages
+
+
 def pages_for(country, pass_no=0, day=None):
     """Tonight's results pages for this country: DIRECTORY_PAGES of them in a row, starting at the nightly
     rotation (pass 1, the wide pass, reads the pages after those). Wraps within 1..DIRECTORY_MAX_PAGE."""
     n = config.DIRECTORY_PAGES.get(country, 1)
     top = max(config.DIRECTORY_MAX_PAGE, n)
-    start = page_for(day) - 1 + pass_no * n
+    start = page_for(day) - 1 + (pass_no + 2 * ROUND) * n
     return [(start + i) % top + 1 for i in range(n)]
 
 
 def category_url(country, city, slug, page=1):
-    if country == "UAE":
-        return f"{BASE}/uae/{city_slug(city)}/{slug}"
+    if country == "UAE":   # 4 Dec 2026 probe: ?page=N works (Dubai has 6-15 pages per category)
+        q = f"?page={page}" if page > 1 else ""
+        return f"{BASE}/uae/{city_slug(city)}/{slug}{q}"
     if country == "UK":
         q = f"?page={page}" if page > 1 else ""
         return f"https://www.thomsonlocal.com/search/{slug}/{city_slug(city)}{q}"
@@ -161,6 +189,9 @@ PARSERS = {"UAE": parse_listings, "UK": parse_thomson, "Australia": parse_truelo
 
 
 def _get(url):
+    if url in _read:
+        return None
+    _read.add(url)
     try:
         return requests.get(url, headers=UA, timeout=30)
     except requests.RequestException as e:
@@ -174,7 +205,7 @@ def businesses(country, city, pass_no=0):
     cats = config.DIRECTORY_CATEGORIES.get(country, [])
     if not cats or country not in PARSERS:
         return []
-    if country == "UAE" and pass_no:            # Yellow Pages UAE category pages have no paging
+    if country in _blocked:
         return []
     out, have = [], set()
     pages = pages_for(country, pass_no)
@@ -185,6 +216,10 @@ def businesses(country, city, pass_no=0):
             r = _get(url)
             if r is not None and r.status_code == 404 and page > 1:
                 continue                        # fewer pages than that for this city/category
+            if r is not None and r.status_code in (403, 429):
+                _blocked.add(country)           # the site is pushing back: stop asking it tonight
+                print(f"[directory] {url}: HTTP {r.status_code}, {country} directory paused for this run")
+                return out
             if r is None or r.status_code != 200:
                 if r is not None:
                     print(f"[directory] {url}: HTTP {r.status_code}")
@@ -193,9 +228,9 @@ def businesses(country, city, pass_no=0):
             have.update(b["website"] for b in found)
             out += found
             got += len(found)
-            time.sleep(3)                       # polite: one page every few seconds
-            if country == "UAE":
-                break                           # UAE: one page per category (no paging)
+            time.sleep(config.DIRECTORY_DELAY_SEC)   # polite: one page every few seconds
+            if not found and country == "UAE":
+                break                           # past this category's last page (or all already seen)
         if not got and pass_no == 0 and 1 not in pages:   # short category: its later pages don't exist
             r = _get(category_url(country, city, slug, 1))
             if r is not None and r.status_code == 200:
@@ -203,6 +238,6 @@ def businesses(country, city, pass_no=0):
                 have.update(b["website"] for b in found)
                 out += found
                 got = len(found)
-                time.sleep(3)
-        print(f"[directory] {city}/{slug} pages {pages}: {got} businesses with a website")
+                time.sleep(config.DIRECTORY_DELAY_SEC)
+        print(f"[directory] {city}/{slug} pages {pages}: {got} businesses (website or mobile)")
     return out

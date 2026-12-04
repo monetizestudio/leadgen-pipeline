@@ -77,6 +77,23 @@ def region_need(region, per_day, ready_wa, ready_email, email_room_per_day):
     return max(0, target - ready_wa - min(ready_email, email_target)), email_room
 
 
+def checked_before():
+    """Websites of every business already checked on an earlier night (except AI errors, which retry)."""
+    try:
+        rows = notion.query(config.CHECKED_DB)
+    except Exception as e:  # never let this stop the night: worst case we re-check some businesses
+        print(f"[find] could not read Checked Businesses: {config.redact(e)[:120]}")
+        return set()
+    out = set()
+    for p in rows:
+        props = p.get("properties", {})
+        res = ((props.get("Result") or {}).get("select") or {}).get("name")
+        url = (props.get("Website") or {}).get("url")
+        if url and res != "AI error":
+            out.add(url)
+    return out
+
+
 def mobile_first(businesses, country):
     """Directory listings that already show a mobile (= WhatsApp) go to the front of the queue (stable)."""
     if country not in config.MOBILE_AS_WHATSAPP:
@@ -97,7 +114,8 @@ def build_props(lead, res, contacts):
         "City": notion.text(lead["city"]),
         "Niche": notion.select(lead["niche"]),
         "Fit score": {"number": int(res.get("fit_score", 0) or 0)},
-        "Fit notes": notion.text(res.get("fit_notes", "")),
+        "Fit notes": notion.text(("WhatsApp unverified (sender checks it first). " if channel == "WhatsApp" and
+                                  lead["country"] in config.UNVERIFIED_WHATSAPP else "") + res.get("fit_notes", "")),
         "First name": notion.text(res.get("first_name", "")),
         "Channel": notion.select(channel),
         "Message": notion.text(msg),
@@ -177,7 +195,7 @@ class Region:
         s = (f"{self.name.upper()}: {c['email'] + c['whatsapp']}/{self.need} leads ({c['whatsapp']} WhatsApp, {c['email']} email). "
              f"{c['cities']} cities > {c['found']} businesses > {c['checked']} checked > "
              f"{c['had_contact']} had contact ({c.get('directory', 0)} from the directory, {c.get('web', 0)} from web search). Rejected: {rej}; no contact {c['no_contact']}, "
-             f"thin {c['thin']}, already in Leads {c['duplicate']}"
+             f"thin {c['thin']}, already in Leads {c['duplicate']}, email-only (no WhatsApp) {c.get('no_whatsapp', 0)}"
              + (f", email-only skipped (warm-up queue full) {c.get('email_full', 0)}" if self.email_room is not None else "")
              + ".")
         if self.errors:
@@ -192,7 +210,13 @@ def check_one(reg, country, city, biz, seen):
         return
     seen.add(biz["website"])
     lead = {**biz, "city": city, "country": country}
-    site = scrape.fetch_site(lead["website"], country)
+    if biz.get("profile_text"):
+        # directory listing with no website of its own (UAE Yellow Pages, 4 Dec 2026): the listing page is
+        # the "site" (name, established year, description, location from the listing card). Its mobile is the
+        # WhatsApp number; nothing else on the directory belongs to the business.
+        site = {"emails": [], "whatsapp": [], "text": biz["profile_text"]}
+    else:
+        site = scrape.fetch_site(lead["website"], country)
     if biz["osm_email"]:
         site["emails"] = scrape.clean_emails([biz["osm_email"]] + site["emails"], lead["website"])
     if country in config.MOBILE_AS_WHATSAPP:  # UAE: the map listing's mobile number is almost always WhatsApp
@@ -209,6 +233,13 @@ def check_one(reg, country, city, biz, seen):
     if not (has_e or has_w):
         c["no_contact"] += 1
         notion.log_checked(lead, "No contact", "No email or WhatsApp on website or map listing")
+        return
+    if config.WHATSAPP_ONLY and not has_w:
+        # 4 Dec 2026: WhatsApp only. An email-only business is logged (so it is never checked again) and
+        # skipped before the AI check, which saves the free Gemini quota for businesses we can message.
+        c["no_whatsapp"] = c.get("no_whatsapp", 0) + 1
+        notion.log_checked(lead, "No contact", "Email only, no WhatsApp mobile (WhatsApp-only outreach since "
+                                               "4 Dec 2026)", has_e, False)
         return
     c["had_contact"] += 1
     if not has_w and reg.email_room is not None and c["email"] >= reg.email_room:
@@ -232,19 +263,42 @@ def check_one(reg, country, city, biz, seen):
     print(f"[{reg.name} {c['email'] + c['whatsapp']}/{reg.need}] {lead['name']} ({city}) via {channel}")
 
 
-def run(limit=None, only=None):
+def found_since(region, night):
+    """WhatsApp leads this region got from tonight's search so far (Date found on or after the night's date)."""
+    if not night:
+        return 0
+    return len(notion.query(config.LEADS_DB, {"and": [
+        {"or": [{"property": "Country", "select": {"equals": c}} for c in config.REGIONS[region]]},
+        {"property": "Channel", "select": {"equals": "WhatsApp"}},
+        {"property": "Date found", "date": {"on_or_after": night}}]}))
+
+
+CONTINUE_FILE = "find_continue.txt"
+
+
+def run(limit=None, only=None, round_no=0, night=None):
     started = time.time()
+    directory.ROUND = round_no      # continuation rounds read the next directory pages
+    night = night or dt.date.today().isoformat()     # the date this night's search started
+    time_limit = config.WA_FIND_TIME_LIMIT_MIN if config.WHATSAPP_ONLY else config.FIND_TIME_LIMIT_MIN
+    max_checks = config.WA_MAX_CANDIDATES if config.WHATSAPP_ONLY else config.MAX_CANDIDATES
     regions = []
-    try:  # today's UAE gap is the best guess for tomorrow's: stock the other regions to cover it
-        uae_gap = send.uae_shortfall()
-    except Exception as e:
-        uae_gap = 0
-        print(f"UAE shortfall check failed: {config.redact(e)[:120]}")
+    uae_gap = 0
+    if not config.WHATSAPP_ONLY:
+        try:  # today's UAE gap is the best guess for tomorrow's: stock the other regions to cover it
+            uae_gap = send.uae_shortfall()
+        except Exception as e:
+            print(f"UAE shortfall check failed: {config.redact(e)[:120]}")
     for name, per_day in config.REGION_DAILY_NEW.items():
         ready_wa, ready_email = queued_ready(name, "WhatsApp"), queued_ready(name, "Email")
-        per_day += send.overflow_share(name, uae_gap)
-        room = config.first_email_room(config.region_today(name))
-        need, email_room = region_need(name, per_day, ready_wa, ready_email, room)
+        if config.WHATSAPP_ONLY:
+            # Azeem (4 Dec): 25 NEW WhatsApp leads per region every night, whatever is already queued.
+            # A continuation round only looks for what tonight's earlier rounds didn't find yet.
+            need, email_room = max(0, per_day - (found_since(name, night) if round_no else 0)), 0
+        else:
+            per_day += send.overflow_share(name, uae_gap)
+            room = config.first_email_room(config.region_today(name))
+            need, email_room = region_need(name, per_day, ready_wa, ready_email, room)
         regions.append(Region(name, need if not only or name == only else 0, email_room))
         print(f"{name}: {ready_wa} WhatsApp + {ready_email} email leads ready, need {need} more"
               + (f" (warm-up: at most {email_room} of them email)" if email_room is not None else ""))
@@ -253,11 +307,14 @@ def run(limit=None, only=None):
         for r in regions:
             r.need = min(r.need, max(1, limit // active_n)) if r.need else 0
     total_need = sum(r.need for r in regions)
-    seen = set()
+    # 4 Dec 2026: businesses checked on an earlier night are skipped (they were re-checked and re-rejected
+    # every night before: UAE re-read the same ~85 rejects nightly and found 1-2 leads). "AI error" rows retry.
+    seen = checked_before()
+    print(f"{len(seen)} businesses already checked on earlier nights are skipped")
     checked = 0
 
     def out_of_time():
-        return (time.time() - started) / 60 > config.FIND_TIME_LIMIT_MIN or checked >= config.MAX_CANDIDATES
+        return (time.time() - started) / 60 > time_limit or checked >= max_checks
 
     active = [r for r in regions if r.need > 0]
     while active and not out_of_time():
@@ -291,10 +348,24 @@ def run(limit=None, only=None):
         " | ".join(r.summary() for r in regions)
     if out_of_time() and short:
         notes += " Stopped at the time/check limit."
+        if config.WHATSAPP_ONLY and not limit and round_no + 1 < config.FIND_MAX_ROUNDS:
+            # keep going: find.yml starts round N+1 right away (same night, next directory pages)
+            with open(CONTINUE_FILE, "w") as f:
+                f.write(f"{round_no + 1} {night}")
+            notes += f" Continuing with round {round_no + 2} of {config.FIND_MAX_ROUNDS}."
+    if round_no:
+        notes = f"Round {round_no + 1}. " + notes
     notion.log_run(f"Directories find {dt.date.today()}", "Directories find", total_need, found, result, notes)
     per = ", ".join(f"{r.name.upper()} {r.c['email'] + r.c['whatsapp']}/{r.need}" for r in regions)
-    notify.fyi("Directories: leads found", f"{found}/{total_need} leads queued, {wa} of them WhatsApp ({per}). "
-                f"{checked} businesses checked in {mins} min.", tags="mag")
+    if config.WHATSAPP_ONLY:
+        per = ", ".join(f"{r.name.upper()} {r.c['whatsapp']}" for r in regions)
+        waiting = sum(queued_ready(r.name, "WhatsApp") for r in regions)
+        notify.fyi(f"📱 {wa} new WhatsApp leads found" + (f" (round {round_no + 1})" if round_no else ""),
+                   f"Tonight: {per}. {waiting} WhatsApp leads now waiting for "
+                   f"the bulk sender. {checked} businesses checked in {mins} min.", tags="mag")
+    else:
+        notify.fyi("Directories: leads found", f"{found}/{total_need} leads queued, {wa} of them WhatsApp ({per}). "
+                   f"{checked} businesses checked in {mins} min.", tags="mag")
     if total_need and checked == 0:
         raise RuntimeError("No businesses could be checked. " + notes)
 
@@ -303,9 +374,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=0, help="test: stop after about this many leads in total")
     ap.add_argument("--region", default="", help="test: search only this region (australia, uae, uk, na)")
+    ap.add_argument("--round", type=int, default=0, help="continuation round of tonight's search (0 = first run)")
+    ap.add_argument("--night", default="", help="date the night's search started (set by continuation rounds)")
     args = ap.parse_args()
     try:
-        run(args.limit or None, args.region or None)
+        run(args.limit or None, args.region or None, args.round, args.night or None)
     except Exception as e:
         traceback.print_exc()
         if "No businesses could be checked" not in str(e):  # that case is already logged above

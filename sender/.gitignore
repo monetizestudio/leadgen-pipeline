@@ -1,0 +1,6 @@
+.env
+wa_profile/
+sender_state.json
+sender_state.tmp
+sender_log.txt
+__pycache__/

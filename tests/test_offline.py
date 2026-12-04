@@ -675,9 +675,9 @@ def test_warmup_does_not_stop_whatsapp_search():
     # warm-up: only 6 of the 45 queued email leads count -> look for 39 more, none of them email
     assert find.region_need("uk", 25, 5, 45, 3) == (39, 0)
     assert find.region_need("australia", 25, 0, 2, 3) == (48, 4)
-    # US/Canada can't use WhatsApp: only fill the email room
-    assert find.region_need("na", 25, 0, 50, 3) == (0, 0)
-    assert find.region_need("na", 25, 0, 1, 3) == (5, 5)
+    # 4 Dec 2026: US/Canada business numbers are WhatsApp candidates too, so they search like UK/AU
+    assert find.region_need("na", 25, 0, 50, 3) == (44, 0)
+    assert find.region_need("na", 25, 0, 1, 3) == (49, 5)
     r = find.Region("uk", 10, email_room=2)
     r.c["email"], r.c["whatsapp"] = 7, 3
     assert r.short == 5                                               # only 2 of the 7 emails count
@@ -690,7 +690,123 @@ def test_directory_pages_and_mobile_first():
     first, wide = directory.pages_for("UK", 0, day), directory.pages_for("UK", 1, day)
     assert len(first) == 3 and len(wide) == 3 and not set(first) & set(wide)
     assert all(1 <= p <= config.DIRECTORY_MAX_PAGE for p in first + wide)
-    assert len(directory.pages_for("UAE", 0, day)) == 1
+    assert len(directory.pages_for("UAE", 0, day)) == 3      # 4 Dec 2026: UAE pages too
     bs = [{"name": "Land", "osm_whatsapp": ["020 7946 0000"]}, {"name": "Mob", "osm_whatsapp": ["07700 900123"]}]
     assert [b["name"] for b in find.mobile_first(bs, "UK")] == ["Mob", "Land"]
     assert [b["name"] for b in find.mobile_first(bs, "US")] == ["Land", "Mob"]
+
+
+# ---------- 4 Dec 2026: WhatsApp only + UAE fix ----------
+def test_uae_listing_without_website_but_mobile_is_kept():
+    from pipeline import directory
+    html = """<div class="list">
+    <div class="row box"><a href="/al-noor-joinery-123456"><h3>Al Noor Joinery LLC</h3> Established: 2012 | More Info</a>
+      <p>Custom joinery and villa fit-outs across Dubai since 2012.</p>
+      <span>Mobile :</span><a href="tel:+971501234567">050 1234567</a></div>
+    <div class="row box"><a href="/landline-only-llc-654321"><h3>Landline Only LLC</h3></a>
+      <a href="tel:+97143990226">04 3990226</a></div>
+    </div>"""
+    got = directory.parse_listings(html, "Interior Design")
+    assert len(got) == 1
+    b = got[0]
+    assert b["name"] == "Al Noor Joinery LLC"
+    assert b["website"] == directory.BASE + "/al-noor-joinery-123456"
+    assert "villa fit-outs" in b["profile_text"]
+    assert scrape.whatsapp_numbers(b["osm_whatsapp"], "UAE") == ["971501234567"]
+    assert directory.category_url("UAE", "Dubai", "interior-fitouts", 3).endswith("/uae/dubai/interior-fitouts?page=3")
+
+
+def _stub_find(monkeypatch, logged, created):
+    from pipeline import notion
+    monkeypatch.setattr(notion, "lead_exists", lambda w, e: False)
+    monkeypatch.setattr(notion, "log_checked", lambda lead, result, reason="", *a, **k: logged.append((result, reason)))
+    monkeypatch.setattr(notion, "create_lead", lambda props: created.append(props))
+    monkeypatch.setattr(ai, "qualify", lambda lead, text: {"fit_score": 8, "fit_notes": "ok", "first_name": "",
+                                                            "observation": "Saw your work."})
+    monkeypatch.setattr(ai, "verdict", lambda res: ("Qualified", "fit"))
+
+
+def test_whatsapp_only_skips_email_only_business(monkeypatch):
+    logged, created = [], []
+    _stub_find(monkeypatch, logged, created)
+    monkeypatch.setattr(config, "WHATSAPP_ONLY", True)
+    monkeypatch.setattr(scrape, "fetch_site", lambda site, country="": {
+        "emails": ["hi@arc.com"], "whatsapp": [], "text": "x" * 500})
+    reg = find.Region("na", 5, 0)
+    biz = {"name": "Arc", "website": "https://arc.com", "niche": "Architecture", "osm_email": "", "osm_whatsapp": []}
+    find.check_one(reg, "US", "Austin", biz, set())
+    assert not created and reg.c["no_whatsapp"] == 1 and "no WhatsApp" in logged[0][1]
+
+
+def test_whatsapp_only_keeps_uae_profile_lead_without_visiting_directory(monkeypatch):
+    logged, created = [], []
+    _stub_find(monkeypatch, logged, created)
+    monkeypatch.setattr(config, "WHATSAPP_ONLY", True)
+    monkeypatch.setattr(scrape, "fetch_site", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no visit")))
+    reg = find.Region("uae", 5, 0)
+    biz = {"name": "Al Noor Joinery LLC", "website": "https://www.yellowpages-uae.com/al-noor-joinery-123456",
+           "niche": "Interior Design", "osm_email": "", "osm_whatsapp": ["050 1234567"],
+           "profile_text": "Al Noor Joinery LLC. Established 2012. Custom joinery and villa fit-outs across Dubai. " * 3}
+    find.check_one(reg, "UAE", "Dubai", biz, set())
+    assert len(created) == 1 and created[0]["Channel"]["select"]["name"] == "WhatsApp"
+    assert created[0]["WhatsApp"]["phone_number"] == "+971501234567"
+    assert reg.c["whatsapp"] == 1 and reg.short == 4
+
+
+def test_previously_checked_sites_are_skipped(monkeypatch):
+    from pipeline import notion
+    rows = [{"properties": {"Website": {"url": "https://a.com"}, "Result": {"select": {"name": "Too small"}}}},
+            {"properties": {"Website": {"url": "https://b.com"}, "Result": {"select": {"name": "AI error"}}}}]
+    monkeypatch.setattr(notion, "query", lambda db, f=None: rows)
+    assert find.checked_before() == {"https://a.com"}
+
+
+def test_send_does_nothing_in_whatsapp_only(monkeypatch):
+    from pipeline import send
+    monkeypatch.setattr(config, "WHATSAPP_ONLY", True)
+    monkeypatch.setattr(send, "plan", lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not plan")))
+    send.run("uk")
+
+
+def test_reply_is_handed_to_azeem_not_answered(monkeypatch):
+    from pipeline import notion, notify, replies
+    monkeypatch.setattr(config, "WHATSAPP_ONLY", True)
+    updates, pings, sent = [], [], []
+    monkeypatch.setattr(notion, "update_page", lambda pid, props: updates.append(props))
+    monkeypatch.setattr(notify, "action", lambda t, m, tags="": pings.append(t))
+    monkeypatch.setattr(replies, "send_reply", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr(replies, "classify", lambda page, body, site="": {"intent": "wants_audit", "summary": "Yes please"})
+    monkeypatch.setattr(replies, "_log", lambda page, line: notion.text(line))
+    page = {"id": "p1", "properties": {"Business": {"type": "title", "title": [{"plain_text": "Arc"}]},
+                                       "Status": {"type": "select", "select": {"name": "Contacted"}}}}
+    from email.message import EmailMessage
+    msg = EmailMessage()
+    msg["Subject"] = "Re: Arc's project videos"
+    msg["Message-ID"] = "<1@x>"
+    counts = {"auto": [], "held": [], "unsub": 0}
+    replies.handle_reply(None, page, msg, "owner@arc.com", "yes", counts)
+    assert not sent and updates[0]["Status"]["select"]["name"] == "Replied"
+    assert updates[0]["Next follow-up"] == {"date": None} and "over to you" in pings[0]
+
+
+def test_us_business_numbers_are_whatsapp_candidates():
+    html = '<a href="tel:+13105550000">Call</a><p>Office (212) 555-1234, toll free 1-800-555-1212</p>'
+    _, was, _ = scrape.extract_contacts(html, "https://arc.com", "US")
+    assert was == ["13105550000", "12125551234"]
+    lead = {"name": "Arc", "website": "https://arc.com", "niche": "Architecture", "city": "Austin", "country": "US"}
+    res = {"fit_score": 8, "fit_notes": "good", "first_name": "", "observation": "Saw the loft."}
+    props, ch = find.build_props(lead, res, {"emails": [], "whatsapp": was})
+    assert ch == "WhatsApp" and props["Fit notes"]["rich_text"][0]["text"]["content"].startswith("WhatsApp unverified")
+
+
+def test_continuation_rounds_read_further_pages():
+    import datetime as dt
+    from pipeline import directory
+    day = dt.date(2026, 12, 4)
+    first = directory.pages_for("UAE", 0, day)
+    directory.ROUND = 1
+    try:
+        nxt = directory.pages_for("UAE", 0, day)
+    finally:
+        directory.ROUND = 0
+    assert not set(first) & set(nxt)
