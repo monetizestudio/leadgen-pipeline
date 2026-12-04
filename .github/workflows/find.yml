@@ -2,7 +2,7 @@ name: Find leads (nightly)
 
 on:
   schedule:
-    - cron: "23 16 * * *"   # 9:23 PM Karachi (off the busy :00 mark; GitHub often starts it late)
+    - cron: "23 16 * * 0,2,4"   # 9:23 PM Karachi on Sun, Tue, Thu = the nights before the Mon/Wed/Fri WhatsApp sends
   workflow_dispatch:
     inputs:
       limit:

@@ -1,13 +1,12 @@
 """WhatsApp sender for Monetize Studio leads. Runs on Azeem's laptop, sends from his WhatsApp Web.
 
-What it does (Azeem's spec, 4 Dec 2026):
-- Every WhatsApp lead the nightly GitHub search saved in Notion (Leads: Channel WhatsApp, Status Queued) gets
-  its first message (the row's own Message), at most NEW_PER_DAY per region per day.
-- Follow-up 1 on day 3, follow-up 2 on day 7. Three days after follow-up 2 with no reply: Status "Dead".
-- HARD CAP (Azeem, 4 Dec): at most DAILY_CAP (100) WhatsApp messages a day in total (Karachi date).
-  Follow-up days are off for new leads: if any follow-up is due when the day starts, that whole day only
-  sends follow-ups (oldest first, up to 100; extras roll to the next day). Otherwise it is a new-leads day
-  (25 per region). This gives a 9-sending-day cycle: 3 new days, 3 follow-up-1 days, 3 follow-up-2 days.
+What it does (Azeem's weekly plan, 4 Dec 2026, about 4 PM PKT):
+- NEW leads only on Monday, Wednesday and Friday: 10 per region (US, UK, UAE, Australia) = 40 a day,
+  120 a week, best fit score first. The day is the recipient's own day, in their business hours.
+- SATURDAY = follow-up day only: at most 50 follow-ups, ONE per lead, best fit score first (then the
+  oldest). No other messages on Saturday, nothing on Tuesday, Thursday or Sunday.
+- A lead with no follow-up within 14 days of its first message, or no reply 7 days after its follow-up:
+  Status "Dead".
 - The moment a lead replies with anything, automation stops for that lead: Status "Replied", Next follow-up
   cleared, and a loud phone ping. Azeem handles the conversation from there.
 - Gap between two messages: 90 s plus a random 0-30 s, never faster. Messages only go out in the
@@ -36,12 +35,15 @@ HERE = Path(__file__).resolve().parent
 
 # ---------------------------------------------------------------- settings (edit freely)
 GAP_SEC = (90, 120)            # wait between two SENT messages: 1 min 30 s + random 0-30 s. Never lower.
-NEW_PER_DAY = 25               # first messages per region on a new-leads day (25 x 4 regions = 100)
-DAILY_CAP = 100                # Azeem (4 Dec): never more than 100 WhatsApp messages a day, all kinds together
-FOLLOWUP_DAYS = (3, 7)         # follow-up 1 on day 3, follow-up 2 on day 7 after the first message
-DEAD_AFTER_DAYS = 3            # no reply this many days after follow-up 2 -> Status Dead
+NEW_PER_REGION = 10            # first messages per region on a new-leads day (10 x 4 regions = 40)
+NEW_DAYS = {0, 2, 4}           # Monday, Wednesday, Friday (recipient's local day)
+FOLLOWUP_DAY = 5               # Saturday: follow-ups only
+FOLLOWUP_CAP = 50              # follow-ups per Saturday, all regions together
+MIN_DAYS_BEFORE_FU = 2         # a follow-up only once the first message is at least 2 days old (Fri leads wait a week)
+DEAD_NO_FOLLOWUP_DAYS = 14     # first message this many days ago and never followed up -> Dead
+DEAD_AFTER_FOLLOWUP_DAYS = 7   # no reply this many days after the one follow-up -> Dead
 SEND_HOURS = (9, 20)           # recipient's local time: send from 9:00 until 19:59
-SEND_WEEKDAYS = {0, 1, 2, 3, 4, 5}   # Monday=0 ... Saturday=5 (no Sunday messages)
+SEND_WEEKDAYS = NEW_DAYS | {FOLLOWUP_DAY}   # Mon, Wed, Fri, Sat. Nothing Tue, Thu, Sun.
 RECHECK_HOURS = 6              # check each active lead's chat for a reply at least this often
 LEADS_DB = "41e3ff41f39f81bc9a1cc6646c5ba814"
 REGION_OF = {"UAE": "uae", "UK": "uk", "US": "na", "Canada": "na", "Australia": "australia"}
@@ -50,13 +52,13 @@ REGION_TZ = {"uae": "Asia/Dubai", "uk": "Europe/London", "na": "America/New_York
 HOME_TZ = ZoneInfo("Asia/Karachi")
 
 # Follow-up wording. Placeholders: {first_name} {company} {niche} {city}. No links (spam signal).
+# Azeem's PERSONAL number for now: short, human, end with a question, an easy way to say no (fewer reports).
+FIRST = ("Hi {first_name}, Azeem here from Monetize Studio. {observation} We help {niche} businesses get more "
+         "enquiries with project videos and Meta ads. Would a quick audit of how {company} could win more "
+         "enquiries be useful, or is it not a priority right now?")
 FOLLOWUP = {
-    1: ("Hi {first_name}, quick nudge on my message from a few days ago. We're only taking a few {niche} "
-        "businesses in {city} for the enquiry audit this month. Want me to keep a spot for {company}? "
-        "Just reply yes."),
-    2: ("Hi {first_name}, last message from me, promise. If more enquiries for {company} is a priority this "
-        "month, just reply \"yes\" and I'll set up the audit. If not, no worries at all, wishing you a great "
-        "month ahead!"),
+    1: ("Hi {first_name}, just bumping this up in case it got buried. Would a quick audit of how {company} "
+        "could get more enquiries be useful?"),
 }
 # WhatsApp Business greeting/away messages arrive instantly and are NOT a real reply.
 AUTO_REPLY_WORDS = ("thank you for contacting", "thanks for contacting", "thank you for reaching",
@@ -117,15 +119,28 @@ def in_hours(region, now=None):
     return now.weekday() in SEND_WEEKDAYS and SEND_HOURS[0] <= now.hour < SEND_HOURS[1]
 
 
-def home_today(now=None):
-    """The sender's day (Karachi date). The 100-a-day cap and follow-up dates all use this day."""
-    return (now or dt.datetime.now(dt.timezone.utc)).astimezone(HOME_TZ).date()
+def local_today(region, now=None):
+    return (now or dt.datetime.now(dt.timezone.utc)).astimezone(ZoneInfo(REGION_TZ[region])).date()
 
 
-def render(template, lead):
+def render(template, lead, observation=""):
     return template.format(
-        first_name=lead["first_name"] or "there", company=lead["business"],
+        first_name=lead["first_name"] or "there", company=lead["business"], observation=observation,
         niche=(lead["niche"] or "design").lower(), city=lead["city"] or lead["country"] or "your area")
+
+
+OLD_FIRST = re.compile(r"Came across .+?\. (.*?) We make project/property videos", re.S)
+
+
+def first_message(lead):
+    """The first message. Rows saved before 4 Dec 4 PM carry the old, longer wording: rebuild those with
+    FIRST, keeping their personal observation line. Newer rows are used as saved."""
+    old = re.compile(r"Came across " + re.escape(lead["business"] or "") + r"\. (.*?) We make project/property videos",
+                     re.S)
+    m = old.search(lead["message"] or "") or OLD_FIRST.search(lead["message"] or "")
+    if m:
+        return render(FIRST, lead, m.group(1).strip())
+    return lead["message"]
 
 
 def is_auto_reply(texts):
@@ -190,7 +205,8 @@ def lead_from_page(page):
     return {"id": page["id"], "business": g("Business"), "first_name": g("First name"), "niche": g("Niche"),
             "city": g("City"), "country": g("Country"), "status": g("Status"), "touches": int(g("Touches") or 0),
             "message": g("Message"), "phone": phone, "next": (g("Next follow-up") or "")[:10],
-            "last_touch": (g("Last touch") or "")[:10], "region": REGION_OF.get(g("Country"))}
+            "last_touch": (g("Last touch") or "")[:10], "region": REGION_OF.get(g("Country")),
+            "contacted": (g("Date contacted") or g("Last touch") or "")[:10], "score": int(g("Fit score") or 0)}
 
 
 def fetch_leads():
@@ -226,62 +242,58 @@ def sel(v):
 
 
 # ---------------------------------------------------------------- what to do next
-def due_followup(lead, today):
-    """1 or 2 when a follow-up is due today, 'dead' when the Dead check is due, else None."""
-    if lead["status"] != "Contacted" or not lead["next"]:
-        return None
-    if dt.date.fromisoformat(lead["next"]) > today:
-        return None
-    if lead["touches"] in (1, 2):
-        return lead["touches"]
-    if lead["touches"] >= 3:
-        return "dead"
-    return None
+def is_dead(lead, today, picked=()):
+    """True when a contacted lead has run out of time (see DEAD_* settings)."""
+    if lead["status"] != "Contacted" or lead["id"] in picked:
+        return False
+    if lead["touches"] <= 1 and lead["contacted"]:
+        return (today - dt.date.fromisoformat(lead["contacted"])).days >= DEAD_NO_FOLLOWUP_DAYS
+    if lead["touches"] >= 2 and lead["last_touch"]:
+        return (today - dt.date.fromisoformat(lead["last_touch"])).days >= DEAD_AFTER_FOLLOWUP_DAYS
+    return False
 
 
-def day_mode(leads, state, today):
-    """'followup' or 'new' for this Karachi day, decided once at the day's first check and then kept.
-    Azeem (4 Dec): follow-up days are off for new leads."""
-    modes = state.setdefault("mode", {})
-    key = today.isoformat()
-    if key not in modes:
+def saturday_pick(leads, state, saturday):
+    """The (max FOLLOWUP_CAP) leads that get their one follow-up this Saturday, chosen once at the start of
+    the day: best fit score first, then the oldest first message. Kept in state so it never changes mid-day."""
+    picks = state.setdefault("fu_pick", {})
+    key = saturday.isoformat()
+    if key not in picks:
         skip = set(state.get("skip", []))
-        due = any(due_followup(l, today) in (1, 2) for l in leads if l["id"] not in skip)
-        modes[key] = "followup" if due else "new"
-        for old in [k for k in modes if k < (today - dt.timedelta(days=30)).isoformat()]:
-            modes.pop(old)
-    return modes[key]
-
-
-def sent_today(state, today):
-    return state.get("sent", {}).get(today.isoformat(), 0)
+        ok = [l for l in leads if l["status"] == "Contacted" and l["touches"] == 1 and l["id"] not in skip
+              and l["contacted"] and l["contacted"] <= (saturday - dt.timedelta(days=MIN_DAYS_BEFORE_FU)).isoformat()
+              and not is_dead(l, saturday)]
+        ok.sort(key=lambda l: (-l["score"], l["contacted"]))
+        picks[key] = [l["id"] for l in ok[:FOLLOWUP_CAP]]
+        for old in [k for k in picks if k < (saturday - dt.timedelta(days=30)).isoformat()]:
+            picks.pop(old)
+    return picks[key]
 
 
 def next_job(leads, state, now=None):
-    """The next thing to do: ('followup', lead, n) / ('dead', lead) / ('new', lead) or None.
-    Dead checks (no message) any time. Messages only in the recipient's hours and while today's total is
-    under DAILY_CAP: on a follow-up day only follow-ups (oldest due first), on a new day only new leads."""
+    """The next thing to do: ('followup', lead, 1) / ('dead', lead) / ('new', lead) or None.
+    Dead checks (no message) any time. Messages only in the recipient's business hours: new leads on their
+    Monday/Wednesday/Friday (NEW_PER_REGION each, best score first), follow-ups on their Saturday (only the
+    leads in that Saturday's pick)."""
     now = now or dt.datetime.now(dt.timezone.utc)
-    today = home_today(now)
-    mode = day_mode(leads, state, today)
-    room = sent_today(state, today) < DAILY_CAP
     skip = set(state.get("skip", []))
-    new_today = state.get("new", {}).get(today.isoformat(), {})
     jobs = []
     for l in leads:
         if l["id"] in skip:
             continue
-        f = due_followup(l, today)
-        if f == "dead":
-            jobs.append((0, l["next"], ("dead", l)))
-        elif not room or not in_hours(l["region"], now):
+        today = local_today(l["region"], now)
+        picked = saturday_pick(leads, state, today) if today.weekday() == FOLLOWUP_DAY else ()
+        if is_dead(l, today, picked):
+            jobs.append((0, 0, "", ("dead", l)))
+        elif not in_hours(l["region"], now):
             continue
-        elif f and mode == "followup":
-            jobs.append((1, l["next"], ("followup", l, f)))
-        elif l["status"] == "Queued" and mode == "new" and new_today.get(l["region"], 0) < NEW_PER_DAY:
-            jobs.append((2, "", ("new", l)))
-    jobs.sort(key=lambda j: (j[0], j[1]))
-    return jobs[0][2] if jobs else None
+        elif l["id"] in picked and l["status"] == "Contacted" and l["touches"] == 1:
+            jobs.append((1, -l["score"], l["contacted"], ("followup", l, 1)))
+        elif (l["status"] == "Queued" and today.weekday() in NEW_DAYS
+              and state.get("new", {}).get(today.isoformat(), {}).get(l["region"], 0) < NEW_PER_REGION):
+            jobs.append((2, -l["score"], "", ("new", l)))
+    jobs.sort(key=lambda j: j[:3])
+    return jobs[0][3] if jobs else None
 
 
 # ---------------------------------------------------------------- WhatsApp Web
@@ -399,7 +411,7 @@ def fail(lead, state, why):
 def do_job(wa, job, state, stats):
     """Run one job. Returns True if a message was SENT (so the 90-120 s gap applies)."""
     kind, lead = job[0], job[1]
-    today = home_today()
+    today = local_today(lead["region"])
     if kind in ("followup", "dead") and check_reply(wa, lead, state):
         stats["replies"] += 1
         return False
@@ -408,7 +420,7 @@ def do_job(wa, job, state, stats):
         log(f"DEAD (no reply after 2 follow-ups): {lead['business']}")
         stats["dead"] += 1
         return False
-    text = lead["message"] if kind == "new" else render(FOLLOWUP[job[2]], lead)
+    text = first_message(lead) if kind == "new" else render(FOLLOWUP[job[2]], lead)
     if not text or "{" in text:
         fail(lead, state, "message text missing or has a {placeholder}")
         return False
@@ -428,7 +440,9 @@ def do_job(wa, job, state, stats):
         fail(lead, state, "message did not send")
         return False
     if kind == "new":
-        nxt = today + dt.timedelta(days=FOLLOWUP_DAYS[0])
+        nxt = today + dt.timedelta(days=(FOLLOWUP_DAY - today.weekday()) % 7 or 7)   # its first possible Saturday
+        if (nxt - today).days < MIN_DAYS_BEFORE_FU:
+            nxt += dt.timedelta(days=7)
         update(lead["id"], {"Status": sel("Contacted"), "Touches": {"number": 1}, "Date contacted": d(today),
                             "Last touch": d(today), "Outreach day": d(today), "Next follow-up": d(nxt)})
         day = today.isoformat()
@@ -437,12 +451,10 @@ def do_job(wa, job, state, stats):
         stats["new"] += 1
     else:
         n = job[2]
-        wait = (FOLLOWUP_DAYS[1] - FOLLOWUP_DAYS[0]) if n == 1 else DEAD_AFTER_DAYS
+        wait = DEAD_AFTER_FOLLOWUP_DAYS                 # Next follow-up now = the day it turns Dead
         update(lead["id"], {"Touches": {"number": n + 1}, "Last touch": d(today),
                             "Next follow-up": d(today + dt.timedelta(days=wait))})
         stats[f"fu{n}"] += 1
-    sent = state.setdefault("sent", {})
-    sent[today.isoformat()] = sent.get(today.isoformat(), 0) + 1
     log(f"SENT {kind}{'' if kind == 'new' else ' ' + str(job[2])}: {lead['business']} (+{lead['phone']}, "
         f"{lead['country']})")
     return True
@@ -482,8 +494,8 @@ def main():
     try:
         wa.ensure_login()
         log("Sender started.")
-        ping("WhatsApp sender started", f"Max {DAILY_CAP} messages a day, in each lead's business hours, "
-             "90-120 s apart. Follow-up days send no new leads.")
+        ping("WhatsApp sender started", f"New leads Mon/Wed/Fri ({NEW_PER_REGION} per region), Saturday "
+             f"max {FOLLOWUP_CAP} follow-ups, in each lead's business hours, 90-120 s apart.")
         leads, fetched = [], 0
         while True:
             if time.time() - fetched > 600:              # refresh from Notion every 10 minutes
@@ -509,9 +521,7 @@ def main():
             now = dt.datetime.now(HOME_TZ)
             if now.date() != summary_day:                # daily summary just after midnight Karachi time
                 ping(f"📱 WhatsApp sender, {summary_day:%d %b}",
-                     f"{state.get('mode', {}).get(summary_day.isoformat(), '?')} day, "
-                     f"{state.get('sent', {}).get(summary_day.isoformat(), 0)}/{DAILY_CAP} sent. "
-                     f"First messages {stats['new']}, follow-up 1: {stats['fu1']}, follow-up 2: {stats['fu2']}, "
+                     f"First messages {stats['new']}, follow-ups {stats['fu1']}, "
                      f"replies handed to you {stats['replies']}, dead {stats['dead']}, "
                      f"not on WhatsApp {stats['not_on_wa']}.")
                 stats = {k: 0 for k in stats}
