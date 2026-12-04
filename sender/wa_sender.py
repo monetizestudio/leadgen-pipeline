@@ -3,8 +3,9 @@
 What it does (Azeem's weekly plan, 4 Dec 2026, about 4 PM PKT):
 - NEW leads only on Monday, Wednesday and Friday: 10 per region (US, UK, UAE, Australia) = 40 a day,
   120 a week, best fit score first. The day is the recipient's own day, in their business hours.
-- SATURDAY = follow-up day only: at most 50 follow-ups, ONE per lead, best fit score first (then the
-  oldest). No other messages on Saturday, nothing on Tuesday, Thursday or Sunday.
+- TUESDAY and SATURDAY = follow-up days only (Azeem, 4 Dec): at most 50 follow-ups each day, ONE per lead,
+  best fit score first (then the oldest). No new leads on those days, nothing on Thursday or Sunday.
+  Mon leads -> Sat, Wed leads -> Sat, Fri leads -> Tue (first message must be at least 2 days old).
 - A lead with no follow-up within 14 days of its first message, or no reply 7 days after its follow-up:
   Status "Dead".
 - The moment a lead replies with anything, automation stops for that lead: Status "Replied", Next follow-up
@@ -37,13 +38,13 @@ HERE = Path(__file__).resolve().parent
 GAP_SEC = (90, 120)            # wait between two SENT messages: 1 min 30 s + random 0-30 s. Never lower.
 NEW_PER_REGION = 10            # first messages per region on a new-leads day (10 x 4 regions = 40)
 NEW_DAYS = {0, 2, 4}           # Monday, Wednesday, Friday (recipient's local day)
-FOLLOWUP_DAY = 5               # Saturday: follow-ups only
-FOLLOWUP_CAP = 50              # follow-ups per Saturday, all regions together
+FOLLOWUP_DAYS = {1, 5}         # Tuesday and Saturday: follow-ups only
+FOLLOWUP_CAP = 50              # follow-ups per follow-up day, all regions together
 MIN_DAYS_BEFORE_FU = 2         # a follow-up only once the first message is at least 2 days old (Fri leads wait a week)
 DEAD_NO_FOLLOWUP_DAYS = 14     # first message this many days ago and never followed up -> Dead
 DEAD_AFTER_FOLLOWUP_DAYS = 7   # no reply this many days after the one follow-up -> Dead
 SEND_HOURS = (9, 20)           # recipient's local time: send from 9:00 until 19:59
-SEND_WEEKDAYS = NEW_DAYS | {FOLLOWUP_DAY}   # Mon, Wed, Fri, Sat. Nothing Tue, Thu, Sun.
+SEND_WEEKDAYS = NEW_DAYS | FOLLOWUP_DAYS   # Mon-Sat except Thursday. Nothing Thu, Sun.
 RECHECK_HOURS = 6              # check each active lead's chat for a reply at least this often
 LEADS_DB = "41e3ff41f39f81bc9a1cc6646c5ba814"
 REGION_OF = {"UAE": "uae", "UK": "uk", "US": "na", "Canada": "na", "Australia": "australia"}
@@ -253,19 +254,19 @@ def is_dead(lead, today, picked=()):
     return False
 
 
-def saturday_pick(leads, state, saturday):
-    """The (max FOLLOWUP_CAP) leads that get their one follow-up this Saturday, chosen once at the start of
+def followup_pick(leads, state, fu_day):
+    """The (max FOLLOWUP_CAP) leads that get their one follow-up on this follow-up day (Tue/Sat), chosen once at the start of
     the day: best fit score first, then the oldest first message. Kept in state so it never changes mid-day."""
     picks = state.setdefault("fu_pick", {})
-    key = saturday.isoformat()
+    key = fu_day.isoformat()
     if key not in picks:
         skip = set(state.get("skip", []))
         ok = [l for l in leads if l["status"] == "Contacted" and l["touches"] == 1 and l["id"] not in skip
-              and l["contacted"] and l["contacted"] <= (saturday - dt.timedelta(days=MIN_DAYS_BEFORE_FU)).isoformat()
-              and not is_dead(l, saturday)]
+              and l["contacted"] and l["contacted"] <= (fu_day - dt.timedelta(days=MIN_DAYS_BEFORE_FU)).isoformat()
+              and not is_dead(l, fu_day)]
         ok.sort(key=lambda l: (-l["score"], l["contacted"]))
         picks[key] = [l["id"] for l in ok[:FOLLOWUP_CAP]]
-        for old in [k for k in picks if k < (saturday - dt.timedelta(days=30)).isoformat()]:
+        for old in [k for k in picks if k < (fu_day - dt.timedelta(days=30)).isoformat()]:
             picks.pop(old)
     return picks[key]
 
@@ -273,8 +274,8 @@ def saturday_pick(leads, state, saturday):
 def next_job(leads, state, now=None):
     """The next thing to do: ('followup', lead, 1) / ('dead', lead) / ('new', lead) or None.
     Dead checks (no message) any time. Messages only in the recipient's business hours: new leads on their
-    Monday/Wednesday/Friday (NEW_PER_REGION each, best score first), follow-ups on their Saturday (only the
-    leads in that Saturday's pick)."""
+    Monday/Wednesday/Friday (NEW_PER_REGION each, best score first), follow-ups on their Tuesday/Saturday (only the
+    leads in that day's pick)."""
     now = now or dt.datetime.now(dt.timezone.utc)
     skip = set(state.get("skip", []))
     jobs = []
@@ -282,7 +283,7 @@ def next_job(leads, state, now=None):
         if l["id"] in skip:
             continue
         today = local_today(l["region"], now)
-        picked = saturday_pick(leads, state, today) if today.weekday() == FOLLOWUP_DAY else ()
+        picked = followup_pick(leads, state, today) if today.weekday() in FOLLOWUP_DAYS else ()
         if is_dead(l, today, picked):
             jobs.append((0, 0, "", ("dead", l)))
         elif not in_hours(l["region"], now):
@@ -440,9 +441,8 @@ def do_job(wa, job, state, stats):
         fail(lead, state, "message did not send")
         return False
     if kind == "new":
-        nxt = today + dt.timedelta(days=(FOLLOWUP_DAY - today.weekday()) % 7 or 7)   # its first possible Saturday
-        if (nxt - today).days < MIN_DAYS_BEFORE_FU:
-            nxt += dt.timedelta(days=7)
+        nxt = next(today + dt.timedelta(days=k) for k in range(MIN_DAYS_BEFORE_FU, 9)   # first possible Tue/Sat
+                   if (today + dt.timedelta(days=k)).weekday() in FOLLOWUP_DAYS)
         update(lead["id"], {"Status": sel("Contacted"), "Touches": {"number": 1}, "Date contacted": d(today),
                             "Last touch": d(today), "Outreach day": d(today), "Next follow-up": d(nxt)})
         day = today.isoformat()
@@ -494,7 +494,7 @@ def main():
     try:
         wa.ensure_login()
         log("Sender started.")
-        ping("WhatsApp sender started", f"New leads Mon/Wed/Fri ({NEW_PER_REGION} per region), Saturday "
+        ping("WhatsApp sender started", f"New leads Mon/Wed/Fri ({NEW_PER_REGION} per region), Tue + Sat "
              f"max {FOLLOWUP_CAP} follow-ups, in each lead's business hours, 90-120 s apart.")
         leads, fetched = [], 0
         while True:
