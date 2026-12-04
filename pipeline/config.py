@@ -33,8 +33,8 @@ CHECKED_DB = "41e3ff41f39f814ea83dc87b7123cc2f"   # audit log: every business ch
 # email is NOT answered automatically: it is marked Replied and handed to Azeem with a loud ping.
 # False brings the old email pipeline back exactly as it was.
 WHATSAPP_ONLY = True
-# Azeem's final spec (4 Dec 2026): EVERY night 25 NEW WhatsApp leads per region (UK, US, UAE, Australia = 100),
-# however many businesses that takes. A night run that hits the GitHub time limit while a region is still short
+# Azeem's weekly plan (4 Dec 2026 ~4 PM): on Sun/Tue/Thu nights top each region's unsent WhatsApp queue up to
+# WA_QUEUE_PER_REGION (10; UK, US, UAE, Australia), however many businesses that takes. A night run that hits the GitHub time limit while a region is still short
 # starts itself again ("round" 1, 2...) reading the next directory pages, up to FIND_MAX_ROUNDS runs per night.
 FIND_MAX_ROUNDS = 3
 WA_FIND_TIME_LIMIT_MIN = 320  # per run in WhatsApp mode (job timeout 350; GitHub's hard cap is 360)
@@ -44,6 +44,9 @@ WA_MAX_CANDIDATES = 8000      # businesses checked per run in WhatsApp mode (no 
 # Azeem's target (23 Nov 2026): 100 first emails SENT every day, 25 per region.
 # The finder qualifies as many businesses as it takes to keep every region stocked.
 REGION_DAILY_NEW = {"australia": 25, "uae": 25, "uk": 25, "na": 25}
+# WhatsApp plan (Azeem, 4 Dec ~4 PM): 10 new per region on Mon/Wed/Fri. The finder (Sun/Tue/Thu nights) tops the
+# unsent WhatsApp queue of each region up to this.
+WA_QUEUE_PER_REGION = 10
 DAILY_TARGET = sum(REGION_DAILY_NEW.values())   # 100 first emails a day
 # UAE overflow (26 Nov 2026): UAE slots its own leads can't fill go to these regions, so the total stays 100.
 OVERFLOW_FROM = "uae"
@@ -307,11 +310,12 @@ EMAIL_2 = ("Hi {first_name}, just checking my note below reached you. Happy to p
 EMAIL_3 = ("Hi {first_name}, last note from me. If marketing isn't a priority right now, no problem at all. "
            "If it becomes one, I'm a reply away.\n\n{sender}")
 
-WHATSAPP_1 = ("Hi {first_name}, Azeem here from Monetize Studio. Came across {company}. {observation} "
-              "We make project/property videos and run Meta ads for {niche} businesses. "
-              "Would you like an audit of how you could win more enquiries online? Just reply yes. "
-              "(Not for you? Reply stop and I won't message again.)")
-# Opt-out line added 30 Nov 2026: people who block or report a cold message are what gets a WhatsApp number banned.
+# 4 Dec 2026 (Azeem's personal number for now): short, human, ends with a question that makes "no" easy.
+# Keep in sync with FIRST in sender/wa_sender.py.
+WHATSAPP_1 = ("Hi {first_name}, Azeem here from Monetize Studio. {observation} We help {niche} businesses get "
+              "more enquiries with project videos and Meta ads. Would a quick audit of how {company} could win "
+              "more enquiries be useful, or is it not a priority right now?")
+# Opt-out (30 Nov): people who block or report a cold message get a number banned; the "not a priority" question is the easy out.
 
 FOLLOWUP_GAP_DAYS = {2: 3, 3: 4}   # touch number -> days after previous touch
 

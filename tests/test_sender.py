@@ -11,7 +11,7 @@ spec.loader.exec_module(ws)
 def lead(**kw):
     base = {"id": "p1", "business": "Arc", "first_name": "", "niche": "Interior Design", "city": "Dubai",
             "country": "UAE", "status": "Queued", "touches": 0, "message": "Hi", "phone": "971501234567",
-            "next": "", "last_touch": "", "region": "uae"}
+            "next": "", "last_touch": "", "region": "uae", "contacted": "", "score": 7}
     base.update(kw)
     return base
 
@@ -29,60 +29,61 @@ def test_business_hours_per_region():
     assert not ws.in_hours("uae", sunday)
 
 
-def test_followups_day_3_and_7_then_dead():
-    today = dt.date(2026, 12, 10)
-    assert ws.due_followup(lead(status="Contacted", touches=1, next="2026-12-10"), today) == 1
-    assert ws.due_followup(lead(status="Contacted", touches=2, next="2026-12-09"), today) == 2
-    assert ws.due_followup(lead(status="Contacted", touches=3, next="2026-12-10"), today) == "dead"
-    assert ws.due_followup(lead(status="Contacted", touches=1, next="2026-12-11"), today) is None
-    assert ws.due_followup(lead(status="Replied", touches=1, next="2026-12-01"), today) is None
+def test_dead_rules():
+    today = dt.date(2026, 12, 19)
+    assert ws.is_dead(lead(status="Contacted", touches=1, contacted="2026-12-05"), today)          # 14 days, no FU
+    assert not ws.is_dead(lead(status="Contacted", touches=1, contacted="2026-12-07"), today)
+    assert ws.is_dead(lead(status="Contacted", touches=2, last_touch="2026-12-12"), today)         # 7 days after FU
+    assert not ws.is_dead(lead(status="Contacted", touches=2, last_touch="2026-12-13"), today)
+    assert not ws.is_dead(lead(status="Replied", touches=1, contacted="2026-11-01"), today)
+    assert not ws.is_dead(lead(id="x", status="Contacted", touches=1, contacted="2026-12-05"), today, ["x"])
 
 
-def test_next_job_day_modes_and_100_cap():
-    now = dt.datetime(2026, 12, 4, 6, 0, tzinfo=dt.timezone.utc)       # Dubai business hours, Karachi 4 Dec
-    new = lead(id="n1")
-    fu = lead(id="f1", status="Contacted", touches=1, next="2026-12-04")
-    # a follow-up is due -> follow-up day: follow-ups only, no new leads all day
+def test_new_leads_only_mon_wed_fri_10_per_region_best_score_first():
+    wed = dt.datetime(2026, 12, 9, 6, 0, tzinfo=dt.timezone.utc)       # Wednesday 10:00 Dubai
+    lo, hi = lead(id="lo", score=6), lead(id="hi", score=9)
+    assert ws.next_job([lo, hi], {}, wed)[1]["id"] == "hi"
+    full = {"new": {"2026-12-09": {"uae": ws.NEW_PER_REGION}}}
+    assert ws.next_job([lo], full, wed) is None
+    assert ws.next_job([lead(region="uk")], {}, wed) is None           # London still asleep
+    for day in (8, 10, 13):                                            # Tuesday, Thursday, Sunday: nothing
+        assert ws.next_job([lo], {}, wed.replace(day=day)) is None
+    sat = wed.replace(day=12)
+    assert ws.next_job([lo], {}, sat) is None                          # Saturday: no new leads
+
+
+def test_saturday_50_followups_one_each_best_score_first():
+    sat = dt.datetime(2026, 12, 12, 6, 0, tzinfo=dt.timezone.utc)      # Saturday 10:00 Dubai
+    leads = [lead(id=f"c{i}", status="Contacted", touches=1, score=i % 10, contacted="2026-12-07")
+             for i in range(80)]
+    leads.append(lead(id="fri", status="Contacted", touches=1, score=10, contacted="2026-12-11"))   # too fresh
+    leads.append(lead(id="done", status="Contacted", touches=2, score=10, contacted="2026-12-02",
+                      last_touch="2026-12-10"))                                                       # had its one
     st = {}
-    assert ws.next_job([new, fu], st, now)[0] == "followup"
-    assert ws.next_job([new], st, now) is None                         # follow-up day stays off for new leads
-    # nothing due -> new-leads day, 25 per region
-    assert ws.next_job([new], {}, now)[0] == "new"
-    full = {"new": {"2026-12-04": {"uae": ws.NEW_PER_DAY}}}
-    assert ws.next_job([new], full, now) is None
-    assert ws.next_job([lead(region="uk")], {}, now) is None           # London still asleep
-    # 100 messages sent today -> nothing more, whatever is due; Dead checks (no message) still run
-    capped = {"sent": {"2026-12-04": ws.DAILY_CAP}}
-    assert ws.next_job([new, fu], capped, now) is None
-    dead = lead(id="d1", status="Contacted", touches=3, next="2026-12-04")
-    assert ws.next_job([dead, fu], dict(capped), now)[0] == "dead"
+    job = ws.next_job(leads, st, sat)
+    assert job[0] == "followup" and job[2] == 1 and job[1]["score"] == 9
+    pick = st["fu_pick"]["2026-12-12"]
+    assert len(pick) == ws.FOLLOWUP_CAP and "fri" not in pick and "done" not in pick
+    assert all(next(l for l in leads if l["id"] == i)["score"] >= 3 for i in pick)
+    # a Saturday follow-up that isn't in the pick never goes out
+    other = [l for l in leads if l["id"] not in pick and l["id"].startswith("c")]
+    assert ws.next_job(other, st, sat) is None
 
 
-def test_rhythm_is_3_new_3_fu1_3_fu2():
-    """Simulated weeks: never over 100 a day, new leads never on a follow-up day."""
-    leads, start, log = [], dt.date(2026, 12, 7), []
-    for i in range(13):
-        day = start + dt.timedelta(days=i)
-        if day.weekday() == 6:
-            continue
-        st = {}
-        mode = ws.day_mode(leads, st, day)
-        if mode == "new":
-            leads += [lead(id=f"{i}-{k}", status="Contacted", touches=1,
-                           next=(day + dt.timedelta(days=3)).isoformat()) for k in range(100)]
-            log.append("new")
-        else:
-            due = [l for l in leads if ws.due_followup(l, day) in (1, 2)][:ws.DAILY_CAP]
-            log.append(f"fu{due[0]['touches']}")
-            for l in due:
-                l["next"] = (day + dt.timedelta(days=4 if l["touches"] == 1 else 3)).isoformat()
-                l["touches"] += 1
-    assert log[:9] == ["new"] * 3 + ["fu1"] * 3 + ["fu2"] * 3
+def test_old_first_message_is_rebuilt_short_with_question():
+    old = ("Hi Sara, Azeem here from Monetize Studio. Came across Arc Co. Ltd. Your marble kitchen in JBR looks "
+           "great. We make project/property videos and run Meta ads for interior design businesses. Would you like "
+           "an audit of how you could win more enquiries online? Just reply yes. (Not for you? Reply stop and I "
+           "won't message again.)")
+    msg = ws.first_message(lead(business="Arc Co. Ltd", first_name="Sara", message=old))
+    assert msg.startswith("Hi Sara, Azeem here") and "Your marble kitchen in JBR looks great." in msg
+    assert msg.endswith("?") and "reply yes" not in msg.lower()
+    assert ws.first_message(lead(message="New style text?")) == "New style text?"
 
 
 def test_followup_text_and_auto_greeting():
     txt = ws.render(ws.FOLLOWUP[1], lead())
-    assert "Hi there" in txt and "interior design" in txt and "Dubai" in txt and "{" not in txt
+    assert "Hi there" in txt and "Arc" in txt and txt.endswith("?") and "{" not in txt
     assert ws.is_auto_reply(["Thank you for contacting Arc Interiors! We will get back to you shortly."])
     assert not ws.is_auto_reply(["Yes please, send details"])
     assert not ws.is_auto_reply(["Thanks for contacting us", "Can you share your portfolio?"])
