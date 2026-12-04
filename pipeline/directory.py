@@ -160,12 +160,15 @@ def page_for(day=None):
     return (day or dt.date.today()).toordinal() % 5 + 1
 
 
+ROUND = 0   # find.run sets this: continuation rounds of the same night read further pages
+
+
 def pages_for(country, pass_no=0, day=None):
     """Tonight's results pages for this country: DIRECTORY_PAGES of them in a row, starting at the nightly
     rotation (pass 1, the wide pass, reads the pages after those). Wraps within 1..DIRECTORY_MAX_PAGE."""
     n = config.DIRECTORY_PAGES.get(country, 1)
     top = max(config.DIRECTORY_MAX_PAGE, n)
-    start = page_for(day) - 1 + pass_no * n
+    start = page_for(day) - 1 + (pass_no + 2 * ROUND) * n
     return [(start + i) % top + 1 for i in range(n)]
 
 

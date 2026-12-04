@@ -675,9 +675,9 @@ def test_warmup_does_not_stop_whatsapp_search():
     # warm-up: only 6 of the 45 queued email leads count -> look for 39 more, none of them email
     assert find.region_need("uk", 25, 5, 45, 3) == (39, 0)
     assert find.region_need("australia", 25, 0, 2, 3) == (48, 4)
-    # US/Canada can't use WhatsApp: only fill the email room
-    assert find.region_need("na", 25, 0, 50, 3) == (0, 0)
-    assert find.region_need("na", 25, 0, 1, 3) == (5, 5)
+    # 4 Dec 2026: US/Canada business numbers are WhatsApp candidates too, so they search like UK/AU
+    assert find.region_need("na", 25, 0, 50, 3) == (44, 0)
+    assert find.region_need("na", 25, 0, 1, 3) == (49, 5)
     r = find.Region("uk", 10, email_room=2)
     r.c["email"], r.c["whatsapp"] = 7, 3
     assert r.short == 5                                               # only 2 of the 7 emails count
@@ -787,3 +787,26 @@ def test_reply_is_handed_to_azeem_not_answered(monkeypatch):
     replies.handle_reply(None, page, msg, "owner@arc.com", "yes", counts)
     assert not sent and updates[0]["Status"]["select"]["name"] == "Replied"
     assert updates[0]["Next follow-up"] == {"date": None} and "over to you" in pings[0]
+
+
+def test_us_business_numbers_are_whatsapp_candidates():
+    html = '<a href="tel:+13105550000">Call</a><p>Office (212) 555-1234, toll free 1-800-555-1212</p>'
+    _, was, _ = scrape.extract_contacts(html, "https://arc.com", "US")
+    assert was == ["13105550000", "12125551234"]
+    lead = {"name": "Arc", "website": "https://arc.com", "niche": "Architecture", "city": "Austin", "country": "US"}
+    res = {"fit_score": 8, "fit_notes": "good", "first_name": "", "observation": "Saw the loft."}
+    props, ch = find.build_props(lead, res, {"emails": [], "whatsapp": was})
+    assert ch == "WhatsApp" and props["Fit notes"]["rich_text"][0]["text"]["content"].startswith("WhatsApp unverified")
+
+
+def test_continuation_rounds_read_further_pages():
+    import datetime as dt
+    from pipeline import directory
+    day = dt.date(2026, 12, 4)
+    first = directory.pages_for("UAE", 0, day)
+    directory.ROUND = 1
+    try:
+        nxt = directory.pages_for("UAE", 0, day)
+    finally:
+        directory.ROUND = 0
+    assert not set(first) & set(nxt)

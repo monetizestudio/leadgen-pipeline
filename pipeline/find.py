@@ -114,7 +114,8 @@ def build_props(lead, res, contacts):
         "City": notion.text(lead["city"]),
         "Niche": notion.select(lead["niche"]),
         "Fit score": {"number": int(res.get("fit_score", 0) or 0)},
-        "Fit notes": notion.text(res.get("fit_notes", "")),
+        "Fit notes": notion.text(("WhatsApp unverified (sender checks it first). " if channel == "WhatsApp" and
+                                  lead["country"] in config.UNVERIFIED_WHATSAPP else "") + res.get("fit_notes", "")),
         "First name": notion.text(res.get("first_name", "")),
         "Channel": notion.select(channel),
         "Message": notion.text(msg),
@@ -262,8 +263,25 @@ def check_one(reg, country, city, biz, seen):
     print(f"[{reg.name} {c['email'] + c['whatsapp']}/{reg.need}] {lead['name']} ({city}) via {channel}")
 
 
-def run(limit=None, only=None):
+def found_since(region, night):
+    """WhatsApp leads this region got from tonight's search so far (Date found on or after the night's date)."""
+    if not night:
+        return 0
+    return len(notion.query(config.LEADS_DB, {"and": [
+        {"or": [{"property": "Country", "select": {"equals": c}} for c in config.REGIONS[region]]},
+        {"property": "Channel", "select": {"equals": "WhatsApp"}},
+        {"property": "Date found", "date": {"on_or_after": night}}]}))
+
+
+CONTINUE_FILE = "find_continue.txt"
+
+
+def run(limit=None, only=None, round_no=0, night=None):
     started = time.time()
+    directory.ROUND = round_no      # continuation rounds read the next directory pages
+    night = night or dt.date.today().isoformat()     # the date this night's search started
+    time_limit = config.WA_FIND_TIME_LIMIT_MIN if config.WHATSAPP_ONLY else config.FIND_TIME_LIMIT_MIN
+    max_checks = config.WA_MAX_CANDIDATES if config.WHATSAPP_ONLY else config.MAX_CANDIDATES
     regions = []
     uae_gap = 0
     if not config.WHATSAPP_ONLY:
@@ -274,8 +292,9 @@ def run(limit=None, only=None):
     for name, per_day in config.REGION_DAILY_NEW.items():
         ready_wa, ready_email = queued_ready(name, "WhatsApp"), queued_ready(name, "Email")
         if config.WHATSAPP_ONLY:
-            # every region is stocked with WhatsApp leads only; queued email leads don't count (never sent)
-            need, email_room = max(0, per_day * config.QUEUE_DAYS - ready_wa), 0
+            # Azeem (4 Dec): 25 NEW WhatsApp leads per region every night, whatever is already queued.
+            # A continuation round only looks for what tonight's earlier rounds didn't find yet.
+            need, email_room = max(0, per_day - (found_since(name, night) if round_no else 0)), 0
         else:
             per_day += send.overflow_share(name, uae_gap)
             room = config.first_email_room(config.region_today(name))
@@ -295,7 +314,7 @@ def run(limit=None, only=None):
     checked = 0
 
     def out_of_time():
-        return (time.time() - started) / 60 > config.FIND_TIME_LIMIT_MIN or checked >= config.MAX_CANDIDATES
+        return (time.time() - started) / 60 > time_limit or checked >= max_checks
 
     active = [r for r in regions if r.need > 0]
     while active and not out_of_time():
@@ -329,12 +348,20 @@ def run(limit=None, only=None):
         " | ".join(r.summary() for r in regions)
     if out_of_time() and short:
         notes += " Stopped at the time/check limit."
+        if config.WHATSAPP_ONLY and not limit and round_no + 1 < config.FIND_MAX_ROUNDS:
+            # keep going: find.yml starts round N+1 right away (same night, next directory pages)
+            with open(CONTINUE_FILE, "w") as f:
+                f.write(f"{round_no + 1} {night}")
+            notes += f" Continuing with round {round_no + 2} of {config.FIND_MAX_ROUNDS}."
+    if round_no:
+        notes = f"Round {round_no + 1}. " + notes
     notion.log_run(f"Directories find {dt.date.today()}", "Directories find", total_need, found, result, notes)
     per = ", ".join(f"{r.name.upper()} {r.c['email'] + r.c['whatsapp']}/{r.need}" for r in regions)
     if config.WHATSAPP_ONLY:
         per = ", ".join(f"{r.name.upper()} {r.c['whatsapp']}" for r in regions)
         waiting = sum(queued_ready(r.name, "WhatsApp") for r in regions)
-        notify.fyi(f"📱 {wa} new WhatsApp leads found", f"Tonight: {per}. {waiting} WhatsApp leads now waiting for "
+        notify.fyi(f"📱 {wa} new WhatsApp leads found" + (f" (round {round_no + 1})" if round_no else ""),
+                   f"Tonight: {per}. {waiting} WhatsApp leads now waiting for "
                    f"the bulk sender. {checked} businesses checked in {mins} min.", tags="mag")
     else:
         notify.fyi("Directories: leads found", f"{found}/{total_need} leads queued, {wa} of them WhatsApp ({per}). "
@@ -347,9 +374,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=0, help="test: stop after about this many leads in total")
     ap.add_argument("--region", default="", help="test: search only this region (australia, uae, uk, na)")
+    ap.add_argument("--round", type=int, default=0, help="continuation round of tonight's search (0 = first run)")
+    ap.add_argument("--night", default="", help="date the night's search started (set by continuation rounds)")
     args = ap.parse_args()
     try:
-        run(args.limit or None, args.region or None)
+        run(args.limit or None, args.region or None, args.round, args.night or None)
     except Exception as e:
         traceback.print_exc()
         if "No businesses could be checked" not in str(e):  # that case is already logged above
