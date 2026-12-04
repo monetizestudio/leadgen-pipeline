@@ -1,18 +1,9 @@
 name: Send emails
 
 on:
-  schedule:
-    # Off the busy :00/:30 marks (GitHub delays those most). Each region has a second "catch-up"
-    # run 3 hours later: it only sends what the first run didn't (counted from Notion), so if
-    # GitHub drops or delays a run, the region still gets its 25 that day.
-    - cron: "17 22 * * *"   # Australia: 3:17 AM Karachi (9:17 AM Sydney)
-    - cron: "17 1 * * *"    # Australia catch-up
-    - cron: "17 5 * * *"    # UAE: 10:17 AM Karachi (9:17 AM Dubai)
-    - cron: "17 8 * * *"    # UAE catch-up
-    - cron: "47 8 * * *"    # UK: 1:47 PM Karachi (8:47 AM London)
-    - cron: "47 11 * * *"   # UK catch-up
-    - cron: "17 14 * * *"   # US: 7:17 PM Karachi (9:17 AM New York)
-    - cron: "17 17 * * *"   # US catch-up
+  # 4 Dec 2026: cold email is OFF (WhatsApp only, Azeem). The daily region schedules were removed; this
+  # workflow can still be started by hand, and pipeline/send.py does nothing while config.WHATSAPP_ONLY is True.
+  # Old schedule (Karachi): AU 3:17 AM, UAE 10:17 AM, UK 1:47 PM, US 7:17 PM, each + catch-up 3 h later.
   workflow_dispatch:
     inputs:
       region:

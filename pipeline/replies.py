@@ -359,6 +359,18 @@ def handle_reply(box, page, msg, sender, body, counts):
         counts["unsub"] += 1
         return True
 
+    if config.WHATSAPP_ONLY:
+        # 4 Dec 2026 (Azeem): "As soon as anyone replies, I handle that." Claude only does outreach and
+        # follow-ups. Any real reply is handed over: Status Replied, no more follow-ups, loud ping. No auto-answer.
+        notion.update_page(page["id"], {**base, "Status": notion.select("Replied"), "Last touch": notion.date(),
+                                        "Next follow-up": {"date": None}})
+        counts["held"].append(name)
+        if len(body.strip()) >= 3:
+            notify.action(f"{name} replied by email, over to you",
+                          f"{summary}\nReply to {sender} from the outreach Gmail. Claude won't answer or follow up.",
+                          tags="speech_balloon")
+        return True
+
     draft = (res.get("draft") or "").strip()
     attachment, audit_note = None, ""
     if intent == "wants_audit":
@@ -424,7 +436,8 @@ ACTIVE = ("Contacted", "Replied", "Interested", "Later")
 
 
 def run():
-    nudged = send_nudges()
+    # WhatsApp-only (4 Dec 2026): no nudges/check-ins and no outbox sends; replies are only handed to Azeem
+    nudged = 0 if config.WHATSAPP_ONLY else send_nudges()
     pages = []
     for status in ACTIVE:
         pages += notion.query(config.LEADS_DB, {"property": "Status", "select": {"equals": status}})
@@ -473,7 +486,7 @@ def run():
             continue                       # not a lead, or out of office: follow-ups continue
         latest[key] = (msg, sender, body)
 
-    outbox = send_outbox({k: v[0] for k, v in latest.items()})
+    outbox = [] if config.WHATSAPP_ONLY else send_outbox({k: v[0] for k, v in latest.items()})
     for key, (msg, sender, body) in latest.items():
         page = leads[key]
         if notion.read(page, "Status") not in ACTIVE or notion.read(page, "Business") in outbox:

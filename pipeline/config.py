@@ -26,6 +26,14 @@ LEADS_DB = "41e3ff41f39f81bc9a1cc6646c5ba814"
 RUNS_DB = "41e3ff41f39f8162bed5f2011e55ae06"
 CHECKED_DB = "41e3ff41f39f814ea83dc87b7123cc2f"   # audit log: every business checked
 
+# ---------- WhatsApp only (Azeem, 4 Dec 2026) ----------
+# "We're completely stopping email. Only leads that have a WhatsApp number, and we only WhatsApp them."
+# True: the finder keeps ONLY businesses with a WhatsApp mobile (email-only ones are logged and skipped before
+# the AI check), no cold email or email follow-up is ever sent (send.py stops at once), and a reply to an old
+# email is NOT answered automatically: it is marked Replied and handed to Azeem with a loud ping.
+# False brings the old email pipeline back exactly as it was.
+WHATSAPP_ONLY = True
+
 # ---------- Targets ----------
 # Azeem's target (23 Nov 2026): 100 first emails SENT every day, 25 per region.
 # The finder qualifies as many businesses as it takes to keep every region stocked.
@@ -163,18 +171,28 @@ WEB_SEARCH = {
 # Results pages read per category per city per night (1 Dec 2026: UK/AU need ~20 WhatsApp leads a day each while
 # the email warm-up holds emails to ~3 a day, and one page gave only 2-9 WhatsApp leads a night). The wide second
 # pass reads the next pages. Pages rotate over 1-DIRECTORY_MAX_PAGE so each night reads different names.
-DIRECTORY_PAGES = {"UAE": 1, "UK": 3, "Australia": 3}
+DIRECTORY_PAGES = {"UAE": 3, "UK": 3, "Australia": 3}
+DIRECTORY_DELAY_SEC = 4        # pause between directory pages (a 1 s pace got Yellow Pages UAE to refuse us)
 DIRECTORY_MAX_PAGE = 10
 DIRECTORY_CATEGORIES = {
+    # 4 Dec 2026: Yellow Pages UAE has 6-15 result pages per category in Dubai (probe), but only page 1 was
+    # ever read, so every night re-checked the same ~170 businesses. Now pages rotate like UK/AU, listings
+    # without a website but with a 05x mobile count, and more categories are read ("real-estate" was a dead slug).
     "UAE": [
         ("interior-decorators-and-designers", "Interior Design"),
         ("interior-designers-and-consultants", "Interior Design"),
         ("interior-fitouts", "Interior Design"),
         ("fitout-contractors", "Interior Design"),
+        ("fitout-company", "Interior Design"),
+        ("interior-company", "Interior Design"),
+        ("carpenters-and-joiners", "Interior Design"),
+        ("kitchen-cabinets", "Kitchen & Bath"),
         ("kitchens", "Kitchen & Bath"),
         ("villa-renovation", "Remodeling"),
+        ("villa-renovation-dubai", "Remodeling"),
+        ("landscaping", "Remodeling"),
         ("architects", "Architecture"),
-        ("real-estate", "Real Estate"),
+        ("real-estate-broker", "Real Estate"),
     ],
     # 30 Nov 2026: Thomson Local, thomsonlocal.com/search/<slug>/<city>
     "UK": [

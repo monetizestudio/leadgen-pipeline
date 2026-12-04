@@ -277,6 +277,11 @@ def _address(page):
 
 
 def run(region, max_new=None):
+    if config.WHATSAPP_ONLY:
+        # 4 Dec 2026 (Azeem): no cold email and no email follow-ups at all. WhatsApp leads wait in Notion
+        # (Channel WhatsApp, Status Queued) for the bulk-sender batch; nothing is sent from here.
+        print(f"{region}: WhatsApp-only mode (config.WHATSAPP_ONLY), no emails are sent. Nothing to do.")
+        return
     today = config.region_today(region)
     goal = daily_goal(region)
     followups, whatsapp, queued, sent_before, owed = plan(region, today, max_new, goal)
