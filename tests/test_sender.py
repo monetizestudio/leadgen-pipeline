@@ -70,6 +70,17 @@ def test_saturday_50_followups_one_each_best_score_first():
     assert ws.next_job(other, st, sat) is None
 
 
+def test_tuesday_is_a_followup_day_too():
+    tue = dt.datetime(2026, 12, 15, 6, 0, tzinfo=dt.timezone.utc)      # Tuesday 10:00 Dubai
+    fri_lead = lead(id="f", status="Contacted", touches=1, contacted="2026-12-11")
+    mon_lead = lead(id="m", status="Contacted", touches=1, contacted="2026-12-14")    # 1 day old: waits for Sat
+    st = {}
+    assert ws.next_job([fri_lead, mon_lead, lead(id="q")], st, tue)[1]["id"] == "f"
+    assert st["fu_pick"]["2026-12-15"] == ["f"]
+    assert ws.followup_pick([], {}, dt.date(2026, 12, 15)) == []
+    assert ws.FOLLOWUP_DAYS == {1, 5} and ws.FOLLOWUP_CAP == 50
+
+
 def test_old_first_message_is_rebuilt_short_with_question():
     old = ("Hi Sara, Azeem here from Monetize Studio. Came across Arc Co. Ltd. Your marble kitchen in JBR looks "
            "great. We make project/property videos and run Meta ads for interior design businesses. Would you like "
