@@ -292,9 +292,10 @@ def run(limit=None, only=None, round_no=0, night=None):
     for name, per_day in config.REGION_DAILY_NEW.items():
         ready_wa, ready_email = queued_ready(name, "WhatsApp"), queued_ready(name, "Email")
         if config.WHATSAPP_ONLY:
-            # Azeem (4 Dec): 25 NEW WhatsApp leads per region every night, whatever is already queued.
-            # A continuation round only looks for what tonight's earlier rounds didn't find yet.
-            need, email_room = max(0, per_day - (found_since(name, night) if round_no else 0)), 0
+            # Azeem (4 Dec): max 100 WhatsApp messages a day and follow-up days send no new leads, so only
+            # top the unsent queue up to one new-leads day (25 per region). No pile-up of unsendable leads.
+            # Continuation rounds see tonight's finds in the queue count, so they look only for the rest.
+            need, email_room = max(0, per_day - ready_wa), 0
         else:
             per_day += send.overflow_share(name, uae_gap)
             room = config.first_email_room(config.region_today(name))

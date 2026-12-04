@@ -4,6 +4,10 @@ What it does (Azeem's spec, 4 Dec 2026):
 - Every WhatsApp lead the nightly GitHub search saved in Notion (Leads: Channel WhatsApp, Status Queued) gets
   its first message (the row's own Message), at most NEW_PER_DAY per region per day.
 - Follow-up 1 on day 3, follow-up 2 on day 7. Three days after follow-up 2 with no reply: Status "Dead".
+- HARD CAP (Azeem, 4 Dec): at most DAILY_CAP (100) WhatsApp messages a day in total (Karachi date).
+  Follow-up days are off for new leads: if any follow-up is due when the day starts, that whole day only
+  sends follow-ups (oldest first, up to 100; extras roll to the next day). Otherwise it is a new-leads day
+  (25 per region). This gives a 9-sending-day cycle: 3 new days, 3 follow-up-1 days, 3 follow-up-2 days.
 - The moment a lead replies with anything, automation stops for that lead: Status "Replied", Next follow-up
   cleared, and a loud phone ping. Azeem handles the conversation from there.
 - Gap between two messages: 90 s plus a random 0-30 s, never faster. Messages only go out in the
@@ -32,7 +36,8 @@ HERE = Path(__file__).resolve().parent
 
 # ---------------------------------------------------------------- settings (edit freely)
 GAP_SEC = (90, 120)            # wait between two SENT messages: 1 min 30 s + random 0-30 s. Never lower.
-NEW_PER_DAY = 25               # first messages per region per day (Azeem: 25 a region, 100 a day)
+NEW_PER_DAY = 25               # first messages per region on a new-leads day (25 x 4 regions = 100)
+DAILY_CAP = 100                # Azeem (4 Dec): never more than 100 WhatsApp messages a day, all kinds together
 FOLLOWUP_DAYS = (3, 7)         # follow-up 1 on day 3, follow-up 2 on day 7 after the first message
 DEAD_AFTER_DAYS = 3            # no reply this many days after follow-up 2 -> Status Dead
 SEND_HOURS = (9, 20)           # recipient's local time: send from 9:00 until 19:59
@@ -112,8 +117,9 @@ def in_hours(region, now=None):
     return now.weekday() in SEND_WEEKDAYS and SEND_HOURS[0] <= now.hour < SEND_HOURS[1]
 
 
-def local_today(region):
-    return dt.datetime.now(ZoneInfo(REGION_TZ[region])).date()
+def home_today(now=None):
+    """The sender's day (Karachi date). The 100-a-day cap and follow-up dates all use this day."""
+    return (now or dt.datetime.now(dt.timezone.utc)).astimezone(HOME_TZ).date()
 
 
 def render(template, lead):
@@ -233,25 +239,47 @@ def due_followup(lead, today):
     return None
 
 
+def day_mode(leads, state, today):
+    """'followup' or 'new' for this Karachi day, decided once at the day's first check and then kept.
+    Azeem (4 Dec): follow-up days are off for new leads."""
+    modes = state.setdefault("mode", {})
+    key = today.isoformat()
+    if key not in modes:
+        skip = set(state.get("skip", []))
+        due = any(due_followup(l, today) in (1, 2) for l in leads if l["id"] not in skip)
+        modes[key] = "followup" if due else "new"
+        for old in [k for k in modes if k < (today - dt.timedelta(days=30)).isoformat()]:
+            modes.pop(old)
+    return modes[key]
+
+
+def sent_today(state, today):
+    return state.get("sent", {}).get(today.isoformat(), 0)
+
+
 def next_job(leads, state, now=None):
     """The next thing to do: ('followup', lead, n) / ('dead', lead) / ('new', lead) or None.
-    Follow-ups and Dead checks first (oldest due first), then new leads, only in the recipient's hours."""
+    Dead checks (no message) any time. Messages only in the recipient's hours and while today's total is
+    under DAILY_CAP: on a follow-up day only follow-ups (oldest due first), on a new day only new leads."""
     now = now or dt.datetime.now(dt.timezone.utc)
+    today = home_today(now)
+    mode = day_mode(leads, state, today)
+    room = sent_today(state, today) < DAILY_CAP
     skip = set(state.get("skip", []))
+    new_today = state.get("new", {}).get(today.isoformat(), {})
     jobs = []
     for l in leads:
-        if l["id"] in skip or not in_hours(l["region"], now):
+        if l["id"] in skip:
             continue
-        today = now.astimezone(ZoneInfo(REGION_TZ[l["region"]])).date()
         f = due_followup(l, today)
         if f == "dead":
             jobs.append((0, l["next"], ("dead", l)))
-        elif f:
-            jobs.append((0, l["next"], ("followup", l, f)))
-        elif l["status"] == "Queued":
-            day = today.isoformat()
-            if state.get("new", {}).get(day, {}).get(l["region"], 0) < NEW_PER_DAY:
-                jobs.append((1, "", ("new", l)))
+        elif not room or not in_hours(l["region"], now):
+            continue
+        elif f and mode == "followup":
+            jobs.append((1, l["next"], ("followup", l, f)))
+        elif l["status"] == "Queued" and mode == "new" and new_today.get(l["region"], 0) < NEW_PER_DAY:
+            jobs.append((2, "", ("new", l)))
     jobs.sort(key=lambda j: (j[0], j[1]))
     return jobs[0][2] if jobs else None
 
@@ -371,7 +399,7 @@ def fail(lead, state, why):
 def do_job(wa, job, state, stats):
     """Run one job. Returns True if a message was SENT (so the 90-120 s gap applies)."""
     kind, lead = job[0], job[1]
-    today = local_today(lead["region"])
+    today = home_today()
     if kind in ("followup", "dead") and check_reply(wa, lead, state):
         stats["replies"] += 1
         return False
@@ -413,6 +441,8 @@ def do_job(wa, job, state, stats):
         update(lead["id"], {"Touches": {"number": n + 1}, "Last touch": d(today),
                             "Next follow-up": d(today + dt.timedelta(days=wait))})
         stats[f"fu{n}"] += 1
+    sent = state.setdefault("sent", {})
+    sent[today.isoformat()] = sent.get(today.isoformat(), 0) + 1
     log(f"SENT {kind}{'' if kind == 'new' else ' ' + str(job[2])}: {lead['business']} (+{lead['phone']}, "
         f"{lead['country']})")
     return True
@@ -452,7 +482,8 @@ def main():
     try:
         wa.ensure_login()
         log("Sender started.")
-        ping("WhatsApp sender started", "Sending to leads in their business hours, 90-120 s apart.")
+        ping("WhatsApp sender started", f"Max {DAILY_CAP} messages a day, in each lead's business hours, "
+             "90-120 s apart. Follow-up days send no new leads.")
         leads, fetched = [], 0
         while True:
             if time.time() - fetched > 600:              # refresh from Notion every 10 minutes
@@ -478,6 +509,8 @@ def main():
             now = dt.datetime.now(HOME_TZ)
             if now.date() != summary_day:                # daily summary just after midnight Karachi time
                 ping(f"📱 WhatsApp sender, {summary_day:%d %b}",
+                     f"{state.get('mode', {}).get(summary_day.isoformat(), '?')} day, "
+                     f"{state.get('sent', {}).get(summary_day.isoformat(), 0)}/{DAILY_CAP} sent. "
                      f"First messages {stats['new']}, follow-up 1: {stats['fu1']}, follow-up 2: {stats['fu2']}, "
                      f"replies handed to you {stats['replies']}, dead {stats['dead']}, "
                      f"not on WhatsApp {stats['not_on_wa']}.")

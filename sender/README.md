@@ -3,7 +3,12 @@
 Sends the WhatsApp messages for the leads the nightly GitHub search saves in Notion. Fully automatic once started.
 
 ## What it does
-- **First message** to every new WhatsApp lead (Notion Leads: Channel WhatsApp, Status Queued), up to 25 per region per day.
+- **Never more than 100 WhatsApp messages a day** (first messages and follow-ups together, Karachi date).
+- **Follow-up days are off for new leads.** If any follow-up is due when the day starts, that day sends only
+  follow-ups (oldest first, max 100, extras move to the next day). Otherwise it is a new-leads day.
+  Rhythm: 3 days of new leads (100 a day), 3 days of follow-up 1, 3 days of follow-up 2, then repeat
+  (Sundays off). About 300 new businesses per 9 sending days, roughly 200 a week.
+- **First message** to new WhatsApp leads (Notion Leads: Channel WhatsApp, Status Queued), 25 per region on a new-leads day.
 - **Follow-up 1 on day 3, follow-up 2 on day 7.** Three days after follow-up 2 with no reply: Status **Dead**.
 - **Any reply stops everything for that lead:** Status **Replied** in Notion and a loud phone ping. You take over.
   (WhatsApp Business "thanks for contacting us" auto-greetings don't count as a reply.)
@@ -27,4 +32,4 @@ Keep the laptop on, plugged in, with sleep turned off, and the sender window ope
 If the laptop restarts, double-click **start_sender.bat** again. It continues where it stopped (Notion is the record).
 
 ## Change things
-Settings at the top of `wa_sender.py`: GAP_SEC, NEW_PER_DAY, FOLLOWUP_DAYS, SEND_HOURS, SEND_WEEKDAYS and the follow-up wording.
+Settings at the top of `wa_sender.py`: GAP_SEC, DAILY_CAP, NEW_PER_DAY, FOLLOWUP_DAYS, SEND_HOURS, SEND_WEEKDAYS and the follow-up wording.
