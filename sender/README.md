@@ -1,37 +1,68 @@
 # WhatsApp lead sender (runs on Azeem's laptop)
 
-Sends the WhatsApp messages for the leads the nightly GitHub search saves in Notion. Fully automatic once started.
+Sends every WhatsApp message for Monetize Studio's lead gen from the **business number +92 309 9222667**
+through WhatsApp Web. Fully automatic once started and uses **no Claude tokens**. Plan v2, 21 Dec 2026, runs
+until the end of June 2027.
 
-## What it does
-- **New leads on Monday, Wednesday and Friday only:** 10 per region (US, UK, UAE, Australia) = 40 a day,
-  120 a week, best fit score first.
-- **Tuesday and Saturday are follow-up days only:** at most 50 follow-ups each day, **one per lead**, best fit
-  score first. The first message must be at least 2 days old: Monday and Wednesday leads get Saturday,
-  Friday leads get Tuesday.
-- **Dead:** no follow-up within 14 days of the first message, or no reply 7 days after the follow-up.
-- Nothing is sent on Thursday or Sunday. Total: at most 220 messages a week (120 new + 100 follow-ups).
-- First messages are short and end with a question ("...useful, or is it not a priority right now?"). Leads saved
-  with the older, longer wording are rewritten to the short one automatically, keeping their personal line.
-- **Any reply stops everything for that lead:** Status **Replied** in Notion and a loud phone ping. You take over.
-  (WhatsApp Business "thanks for contacting us" auto-greetings don't count as a reply.)
-- **Gap:** 1 min 30 s plus a random 0-30 s between two messages, never faster.
-- Only in the recipient's business hours (9 AM-8 PM their time, on their own Mon/Tue/Wed/Fri/Sat), so UAE goes out in your morning,
-  UK in the afternoon, US at night, Australia early morning. Leaving it running all day and night covers all four.
-- US/Canada numbers that aren't on WhatsApp get nothing (marked Bounced "Not on WhatsApp").
-- Between messages it opens chats to look for replies. Pings: started, every reply (loud), daily summary, logged out (loud), crash (loud).
+## What it sends
+All leads live in the Notion **Leads** database (Channel = WhatsApp). Seven sources:
 
-## One-time setup (about 10 minutes)
+| Source (Notion) | Who | What they get |
+|---|---|---|
+| empty / Scraped | UAE, UK, US, Australia businesses from the nightly GitHub search | first message + 3 follow-ups |
+| Excel | Azeem's existing leads (Claude imports them) | first message + 3 follow-ups |
+| Referral | the 284 referral contacts (Claude imports and sorts them) | first message + 3 follow-ups |
+| LinkedIn | people who shared their number on LinkedIn | first message straight away (not capped) + 3 follow-ups |
+| Status "Past client" | past project clients | one offer a month (offers.json), nothing else |
+
+- **Warm-up ramp:** 20 new first messages a day in week 1, 35 in week 2, then 50 a day (all regions together).
+- **Two batches a day per region** in the recipient's own time: batch 1 from 10:30 (half the day's share),
+  batch 2 from 13:30 (the rest), so there's a 2-3 hour break. Countries come from the phone number, so UK numbers
+  go out in UK hours, Pakistani numbers in Pakistan hours. Excel leads go first, then referrals, then scraped.
+- **Follow-ups:** day 2, day 5 and day 10 after the first message (10 AM-6 PM their time). No reply by day 14 =
+  Status **Dead**. One message per lead per day at most.
+- **Any real reply stops everything for that lead:** Status **Replied** in Notion and a loud phone ping. You take
+  over from there. WhatsApp Business "thanks for contacting us" greetings don't count. Old chat history (an Excel
+  lead you talked to months ago) doesn't count either, only messages after our first one.
+- **Gap:** 1 min 30 s plus a random 0-30 s between two messages, never faster. Monday-Saturday only.
+- **Safety:** at most 4 x today's ramp messages a day (80 / 140 / 200). 5 failed sends in a row = it pauses
+  itself for 6 hours and pings you (WhatsApp may be warning the number).
+- Numbers that aren't on WhatsApp get nothing (Status Bounced, "Not on WhatsApp").
+- Pings: started, every reply (loud), daily summary with how many leads are still queued per country
+  (loud if empty), logged out (loud), crash (loud), self-pause (loud).
+
+## Tracking (for the 4-month review)
+- Each reply writes **Date replied** on the lead; Touches at that moment shows which message got the reply.
+- Just after midnight it writes a **Daily Runs** row "WhatsApp daily YYYY-MM-DD" (new messages per source,
+  follow-ups, offers, replies per source and per message, dead, not on WhatsApp, failed, queue left).
+- On the 1st of each month GitHub writes "Monthly scorecard YYYY-MM" (workflow scorecard.yml), for that month
+  and the running total since 21 Dec 2026.
+- Azeem's part: when a lead books, set Status **Meeting** and fill **Meeting date**. Move replies you've worked to
+  Interested / Later / Not interested so the scorecard can tell handled replies from forgotten ones.
+
+## Updates without touching the laptop
+Every 3 hours it downloads the newest `wa_sender.py` and `offers.json` from GitHub
+(monetizestudio/leadgen-pipeline, main branch) and restarts itself if they changed. Claude makes every change on
+GitHub. A broken file is never installed. If Claude adds a file called `sender/PAUSED` to the repo, all sending
+stops until it's removed.
+
+## One-time setup (about 15 minutes, together with Claude)
 1. Install Python 3.12 or newer from python.org (tick **"Add python.exe to PATH"**).
-2. Download this folder (`sender`) from GitHub: the repo page > green **Code** button > **Download ZIP**, unzip, open the `sender` folder.
-3. Double-click **setup_windows.bat**.
+2. Download the repo: github.com/monetizestudio/leadgen-pipeline > green **Code** button > **Download ZIP**.
+   Unzip it, open the `sender` folder and move it somewhere safe, like `Documents\sender`.
+3. Double-click **setup_windows.bat** (installs everything, takes a few minutes).
 4. Open the new file **.env** with Notepad. After `NOTION_TOKEN=` paste the Notion token
    (notion.so/my-integrations > **Lead Pipeline** > Internal Integration Secret > Show > Copy). Save.
-5. Double-click **start_sender.bat**. A browser window opens WhatsApp Web: scan the QR code with the phone
-   whose WhatsApp should send (WhatsApp > Settings > Linked devices > Link a device). Done.
+5. Double-click **start_sender.bat**. A browser window opens WhatsApp Web: on the business phone open WhatsApp >
+   Settings > **Linked devices** > **Link a device** and scan the QR code. Done. Your phone gets a
+   "WhatsApp sender started" ping.
 
 ## Every day
-Keep the laptop on, plugged in, with sleep turned off, and the sender window open (minimised is fine).
-If the laptop restarts, double-click **start_sender.bat** again. It continues where it stopped (Notion is the record).
+Keep the laptop on, plugged in, sleep turned off, and the sender window open (minimised is fine). It restarts
+itself after an update or a crash. If the laptop restarts, double-click **start_sender.bat** again. Notion is the
+record, so it always continues where it stopped. To stop it, close the window.
 
 ## Change things
-Settings at the top of `wa_sender.py`: GAP_SEC, NEW_PER_REGION, NEW_DAYS, FOLLOWUP_DAYS, FOLLOWUP_CAP, DEAD_* days, SEND_HOURS and the message wording (FIRST, FOLLOWUP).
+Settings are at the top of `wa_sender.py` (RAMP, BATCH_STARTS, SEND_HOURS, FOLLOWUP_AFTER, DEAD_AFTER_DAYS,
+REGION_WEIGHT, the wording in FIRST and FOLLOWUP). The monthly past-client offer is in `offers.json`. Change them on
+GitHub, not on the laptop: the laptop copy is replaced at the next update.

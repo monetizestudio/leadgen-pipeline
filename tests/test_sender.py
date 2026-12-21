@@ -1,17 +1,20 @@
 """Offline checks for the laptop WhatsApp sender (no browser, no network)."""
 import datetime as dt
 import importlib.util
+import json
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("wa_sender", Path(__file__).parent.parent / "sender" / "wa_sender.py")
 ws = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ws)
 
+UTC = dt.timezone.utc
+
 
 def lead(**kw):
     base = {"id": "p1", "business": "Arc", "first_name": "", "niche": "Interior Design", "city": "Dubai",
-            "country": "UAE", "status": "Queued", "touches": 0, "message": "Hi", "phone": "971501234567",
-            "next": "", "last_touch": "", "region": "uae", "contacted": "", "score": 7}
+            "country": "UAE", "status": "Queued", "touches": 0, "message": "Hi there?", "phone": "971501234567",
+            "next": "", "last_touch": "", "region": "uae", "contacted": "", "score": 7, "source": "Scraped"}
     base.update(kw)
     return base
 
@@ -21,64 +24,121 @@ def test_gap_is_90_to_120_seconds():
     assert min(gaps) >= 90 and max(gaps) <= 120
 
 
-def test_business_hours_per_region():
-    # Thursday 4 Dec 2026 06:00 UTC = 10:00 Dubai (in), 06:00 London (out)
-    now = dt.datetime(2026, 12, 4, 6, 0, tzinfo=dt.timezone.utc)
-    assert ws.in_hours("uae", now) and not ws.in_hours("uk", now)
-    sunday = dt.datetime(2026, 12, 6, 8, 0, tzinfo=dt.timezone.utc)
-    assert not ws.in_hours("uae", sunday)
+def test_region_from_phone_number():
+    assert ws.region_of("971501234567") == "uae"
+    assert ws.region_of("447700900123") == "uk"
+    assert ws.region_of("12125550123") == "na"
+    assert ws.region_of("61412345678") == "australia"
+    assert ws.region_of("923099222667") == "pk"
+    assert ws.region_of("4915112345678") == "other"
 
 
-def test_dead_rules():
-    today = dt.date(2026, 12, 19)
-    assert ws.is_dead(lead(status="Contacted", touches=1, contacted="2026-12-05"), today)          # 14 days, no FU
-    assert not ws.is_dead(lead(status="Contacted", touches=1, contacted="2026-12-07"), today)
-    assert ws.is_dead(lead(status="Contacted", touches=2, last_touch="2026-12-12"), today)         # 7 days after FU
-    assert not ws.is_dead(lead(status="Contacted", touches=2, last_touch="2026-12-13"), today)
-    assert not ws.is_dead(lead(status="Replied", touches=1, contacted="2026-11-01"), today)
-    assert not ws.is_dead(lead(id="x", status="Contacted", touches=1, contacted="2026-12-05"), today, ["x"])
+def test_pakistani_local_number_is_fixed():
+    page = {"id": "x", "properties": {"WhatsApp": {"type": "phone_number", "phone_number": "0309 9222667"},
+                                      "Status": {"type": "select", "select": {"name": "Queued"}}}}
+    l = ws.lead_from_page(page)
+    assert l["phone"] == "923099222667" and l["region"] == "pk" and l["source"] == "Scraped"
 
 
-def test_new_leads_only_mon_wed_fri_10_per_region_best_score_first():
-    wed = dt.datetime(2026, 12, 9, 6, 0, tzinfo=dt.timezone.utc)       # Wednesday 10:00 Dubai
-    lo, hi = lead(id="lo", score=6), lead(id="hi", score=9)
-    assert ws.next_job([lo, hi], {}, wed)[1]["id"] == "hi"
-    full = {"new": {"2026-12-09": {"uae": ws.NEW_PER_REGION}}}
-    assert ws.next_job([lo], full, wed) is None
-    assert ws.next_job([lead(region="uk")], {}, wed) is None           # London still asleep
-    for day in (8, 10, 13):                                            # Tuesday, Thursday, Sunday: nothing
-        assert ws.next_job([lo], {}, wed.replace(day=day)) is None
-    sat = wed.replace(day=12)
-    assert ws.next_job([lo], {}, sat) is None                          # Saturday: no new leads
+def test_two_batches_a_day_in_recipient_time():
+    # Monday 21 Dec 2026. 06:00 UTC = 10:00 Dubai: before batch 1
+    assert ws.batch_open("uae", dt.datetime(2026, 12, 21, 6, 0, tzinfo=UTC)) == 0
+    assert ws.batch_open("uae", dt.datetime(2026, 12, 21, 6, 30, tzinfo=UTC)) == 1     # 10:30 Dubai
+    assert ws.batch_open("uae", dt.datetime(2026, 12, 21, 9, 30, tzinfo=UTC)) == 2     # 13:30 Dubai
+    assert ws.batch_open("uae", dt.datetime(2026, 12, 21, 14, 0, tzinfo=UTC)) == 0     # 18:00 Dubai: closed
+    assert ws.batch_open("uae", dt.datetime(2026, 12, 20, 7, 0, tzinfo=UTC)) == 0      # Sunday
 
 
-def test_saturday_50_followups_one_each_best_score_first():
-    sat = dt.datetime(2026, 12, 12, 6, 0, tzinfo=dt.timezone.utc)      # Saturday 10:00 Dubai
-    leads = [lead(id=f"c{i}", status="Contacted", touches=1, score=i % 10, contacted="2026-12-07")
-             for i in range(80)]
-    leads.append(lead(id="fri", status="Contacted", touches=1, score=10, contacted="2026-12-11"))   # too fresh
-    leads.append(lead(id="done", status="Contacted", touches=2, score=10, contacted="2026-12-02",
-                      last_touch="2026-12-10"))                                                       # had its one
+def test_ramp_20_35_50():
+    st = {"first_day": "2026-12-21"}
+    assert ws.ramp_today({}, dt.date(2026, 12, 21)) == 20
+    assert ws.ramp_today(st, dt.date(2026, 12, 27)) == 20
+    assert ws.ramp_today(st, dt.date(2026, 12, 28)) == 35
+    assert ws.ramp_today(st, dt.date(2027, 1, 4)) == 50
+    assert ws.ramp_today(st, dt.date(2027, 3, 1)) == 50
+
+
+def test_day_plan_shares_the_ramp_between_regions_with_leads():
+    leads = ([lead(id=f"u{i}", region="uae") for i in range(30)] + [lead(id=f"k{i}", region="uk") for i in range(30)]
+             + [lead(id=f"n{i}", region="na") for i in range(2)] + [lead(id="li", region="na", source="LinkedIn")])
+    plan = ws.day_plan(leads, {}, dt.date(2026, 12, 21))
+    assert sum(plan.values()) == 20 and plan["na"] == 2 and plan["uae"] + plan["uk"] == 18
+
+
+def test_new_leads_batch_1_gets_half_then_rest():
+    leads = [lead(id=f"u{i}", score=i % 10) for i in range(40)]
+    b1 = dt.datetime(2026, 12, 21, 6, 40, tzinfo=UTC)           # 10:40 Dubai, batch 1
     st = {}
-    job = ws.next_job(leads, st, sat)
-    assert job[0] == "followup" and job[2] == 1 and job[1]["score"] == 9
-    pick = st["fu_pick"]["2026-12-12"]
-    assert len(pick) == ws.FOLLOWUP_CAP and "fri" not in pick and "done" not in pick
-    assert all(next(l for l in leads if l["id"] == i)["score"] >= 3 for i in pick)
-    # a Saturday follow-up that isn't in the pick never goes out
-    other = [l for l in leads if l["id"] not in pick and l["id"].startswith("c")]
-    assert ws.next_job(other, st, sat) is None
+    job = ws.next_job(leads, st, b1)
+    assert job[0] == "new" and job[1]["score"] == 9
+    assert ws.new_allowed("uae", leads, st, b1) == 10          # 20 today, only region -> 10 in batch 1
+    st["new"] = {"2026-12-21": {"uae": 10}}
+    assert ws.next_job(leads, st, b1) is None                  # batch 1 done: wait for the break to end
+    assert ws.next_job(leads, st, b1.replace(hour=9, minute=40))[0] == "new"   # 13:40 Dubai, batch 2
+    st["new"]["2026-12-21"]["uae"] = 20
+    assert ws.next_job(leads, st, b1.replace(hour=9, minute=40)) is None
 
 
-def test_tuesday_is_a_followup_day_too():
-    tue = dt.datetime(2026, 12, 15, 6, 0, tzinfo=dt.timezone.utc)      # Tuesday 10:00 Dubai
-    fri_lead = lead(id="f", status="Contacted", touches=1, contacted="2026-12-11")
-    mon_lead = lead(id="m", status="Contacted", touches=1, contacted="2026-12-14")    # 1 day old: waits for Sat
-    st = {}
-    assert ws.next_job([fri_lead, mon_lead, lead(id="q")], st, tue)[1]["id"] == "f"
-    assert st["fu_pick"]["2026-12-15"] == ["f"]
-    assert ws.followup_pick([], {}, dt.date(2026, 12, 15)) == []
-    assert ws.FOLLOWUP_DAYS == {1, 5} and ws.FOLLOWUP_CAP == 50
+def test_excel_and_referral_go_before_scraped_and_linkedin_is_not_capped():
+    b1 = dt.datetime(2026, 12, 21, 6, 40, tzinfo=UTC)
+    leads = [lead(id="s", score=10), lead(id="r", source="Referral"), lead(id="e", source="Excel", score=1)]
+    assert ws.next_job(leads, {}, b1)[1]["id"] == "e"
+    full = {"new": {"2026-12-21": {"uae": 99}}}
+    li = lead(id="li", source="LinkedIn", message="")
+    assert ws.next_job(leads + [li], full, b1)[1]["id"] == "li"
+    assert ws.next_job(leads + [li], full, dt.datetime(2026, 12, 21, 6, 10, tzinfo=UTC))[1]["id"] == "li"  # 10:10
+
+
+def test_followups_day_2_5_10_then_dead_day_14():
+    t = lambda **k: lead(status="Contacted", contacted="2026-12-01", **k)  # noqa: E731
+    assert ws.followup_due(t(touches=1), dt.date(2026, 12, 2)) == 0
+    assert ws.followup_due(t(touches=1), dt.date(2026, 12, 3)) == 1
+    assert ws.followup_due(t(touches=2), dt.date(2026, 12, 5)) == 0
+    assert ws.followup_due(t(touches=2), dt.date(2026, 12, 6)) == 2
+    assert ws.followup_due(t(touches=3), dt.date(2026, 12, 11)) == 3
+    assert ws.followup_due(t(touches=3, last_touch="2026-12-11"), dt.date(2026, 12, 11)) == 0   # 1 a day max
+    assert ws.followup_due(t(touches=4), dt.date(2026, 12, 20)) == 0
+    assert not ws.is_dead(t(touches=4), dt.date(2026, 12, 14))
+    assert ws.is_dead(t(touches=4), dt.date(2026, 12, 15))
+    assert not ws.is_dead(t(touches=2), dt.date(2026, 12, 15))
+    assert ws.is_dead(t(touches=1), dt.date(2026, 12, 22))                 # old-system lead, 21 days stale
+    assert not ws.is_dead(lead(status="Replied", contacted="2026-11-01"), dt.date(2026, 12, 22))
+
+
+def test_followups_beat_new_and_daily_max_holds():
+    now = dt.datetime(2026, 12, 21, 6, 40, tzinfo=UTC)
+    fu = lead(id="f", status="Contacted", touches=1, contacted="2026-12-19")
+    assert ws.next_job([lead(id="q"), fu], {}, now)[0:3:2] == ("followup", 1)
+    capped = {"sent_day": {"2026-12-21": 80}}
+    assert ws.next_job([lead(id="q"), fu], capped, now) is None
+    dead = lead(id="d", status="Contacted", touches=4, contacted="2026-12-01")
+    assert ws.next_job([dead], capped, now)[0] == "dead"                  # dead checks never wait
+    assert ws.next_job([fu], {"paused": True}, now) is None
+
+
+def test_monthly_offer_for_past_clients(tmp_path, monkeypatch):
+    monkeypatch.setattr(ws, "HERE", tmp_path)
+    pc = lead(id="pc", status="Past client", source="Past client", phone="923001234567", region="pk",
+              first_name="Ali", business="Ali Foods", last_touch="2026-12-03")
+    jan2 = dt.datetime(2027, 1, 2, 7, 0, tzinfo=UTC)                     # Saturday 12:00 Karachi
+    assert ws.next_job([pc], {}, jan2) is None                            # no offer written for January
+    (tmp_path / "offers.json").write_text(json.dumps({"2027-01": "Hi {first_name}, 10 videos for X at {company}?"}))
+    job = ws.next_job([pc], {}, jan2)
+    assert job[0] == "offer" and ws.offer_text({}, pc, jan2) == "Hi Ali, 10 videos for X at Ali Foods?"
+    assert ws.next_job([dict(pc, last_touch="2027-01-01")], {}, jan2) is None   # had it this month
+    assert ws.next_job([pc], {}, jan2.replace(day=9)) is None                    # only 1st-7th
+
+
+def test_reply_only_counts_after_our_first_message():
+    history = [("in", "Hi Azeem, thanks for the shoot last year"), ("out", "Pleasure!")]
+    ours = "Hi Ali, Azeem here from Monetize Studio. Hope all is well"
+    snips = [ws.snippet(ours)]
+    assert ws.new_incoming(history + [("out", ours)], snips) == []
+    assert ws.new_incoming(history + [("out", ours), ("in", "Yes, call me")], snips) == ["Yes, call me"]
+    # our message scrolled out of the loaded chat: only texts we hadn't seen before count
+    known = [ws.snippet("Hi Azeem, thanks for the shoot last year")]
+    assert ws.new_incoming([("in", "Hi Azeem, thanks for the shoot last year")], snips, known) == []
+    assert ws.new_incoming([("in", "Interested")], snips, known) == ["Interested"]
 
 
 def test_old_first_message_is_rebuilt_short_with_question():
@@ -90,11 +150,34 @@ def test_old_first_message_is_rebuilt_short_with_question():
     assert msg.startswith("Hi Sara, Azeem here") and "Your marble kitchen in JBR looks great." in msg
     assert msg.endswith("?") and "reply yes" not in msg.lower()
     assert ws.first_message(lead(message="New style text?")) == "New style text?"
+    assert ws.first_message(lead(message="")) == ""                       # scraped rows need their own text
+    li = ws.first_message(lead(source="LinkedIn", message="", first_name="Sam", business="Sam Homes"))
+    assert li.startswith("Hi Sam") and "LinkedIn" in li and "Sam Homes" in li
 
 
-def test_followup_text_and_auto_greeting():
-    txt = ws.render(ws.FOLLOWUP[1], lead())
-    assert "Hi there" in txt and "Arc" in txt and txt.endswith("?") and "{" not in txt
+def test_all_followup_texts_render_and_auto_greeting():
+    for src, msgs in ws.FOLLOWUP.items():
+        assert set(msgs) == {1, 2, 3}, src
+        for n, m in msgs.items():
+            out = ws.render(m, lead())
+            assert "{" not in out and "  " not in out, (src, n)
+    assert ws.render(ws.FOLLOWUP["Referral"][1], lead(business="")).count("your business") == 1
     assert ws.is_auto_reply(["Thank you for contacting Arc Interiors! We will get back to you shortly."])
     assert not ws.is_auto_reply(["Yes please, send details"])
     assert not ws.is_auto_reply(["Thanks for contacting us", "Can you share your portfolio?"])
+
+
+def test_offers_file_is_valid_json():
+    json.loads((Path(__file__).parent.parent / "sender" / "offers.json").read_text(encoding="utf-8"))
+
+
+def test_daily_results_are_counted_per_source_and_kept_in_state():
+    st = {}
+    ws.bump(st, "new", lead(source="Excel"))
+    ws.bump(st, "new", lead())
+    ws.bump(st, "replies", lead(source="Referral"))
+    ws.bump(st, "reply_on:2")
+    day = next(iter(st["stats"]))
+    note = ws.results_notes(st["stats"][day], "UAE 12, UK 30")
+    assert note.startswith("New 2 (scraped 1, Excel 1). Follow-ups 0. Offers 0. Replies 1 (referral 1) [after: FU1 1].")
+    assert note.endswith("Queued now: UAE 12, UK 30.")

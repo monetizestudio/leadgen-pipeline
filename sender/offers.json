@@ -1,0 +1,4 @@
+{
+  "_how": "Monthly offer for past project clients (Notion Leads rows with Status 'Past client'). Key = month as YYYY-MM, value = the WhatsApp message. Placeholders: {first_name} {company}. Sent once per client on the 1st-7th of that month, Mon-Sat, in their business hours. No entry for a month = no offer that month. Claude edits this file on GitHub; the laptop picks it up within 3 hours.",
+  "_example": "Hi {first_name}, Monetize Studio's January offer: 10 short-form videos for PKR X (normally PKR Y). Only this month. Want me to book a shoot day for {company}?"
+}
