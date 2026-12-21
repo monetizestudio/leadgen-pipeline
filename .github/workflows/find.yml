@@ -1,8 +1,9 @@
 name: Find leads (nightly)
+# 21 Dec 2026 (Azeem, WhatsApp plan v2): every night, tops each region's unsent WhatsApp queue up to 30.
 
 on:
   schedule:
-    - cron: "23 16 * * 0,2,4"   # 9:23 PM Karachi on Sun, Tue, Thu = the nights before the Mon/Wed/Fri WhatsApp sends
+    - cron: "23 16 * * *"       # 9:23 PM Karachi every night (laptop sender sends Mon-Sat, 2 batches per region)
   workflow_dispatch:
     inputs:
       limit:

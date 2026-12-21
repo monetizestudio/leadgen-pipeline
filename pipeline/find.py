@@ -293,7 +293,7 @@ def run(limit=None, only=None, round_no=0, night=None):
         ready_wa, ready_email = queued_ready(name, "WhatsApp"), queued_ready(name, "Email")
         if config.WHATSAPP_ONLY:
             # Azeem (4 Dec ~4 PM): 10 new WhatsApp leads per region on Mon/Wed/Fri. This runs the night before
-            # (Sun/Tue/Thu) and only tops the unsent queue up to 10 per region, so nothing piles up.
+            # and only tops the unsent queue up to WA_QUEUE_PER_REGION per region (30 since 21 Dec), so nothing piles up.
             # Continuation rounds see tonight's finds in the queue count, so they look only for the rest.
             need, email_room = max(0, config.WA_QUEUE_PER_REGION - ready_wa), 0
         else:

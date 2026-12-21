@@ -44,9 +44,10 @@ WA_MAX_CANDIDATES = 8000      # businesses checked per run in WhatsApp mode (no 
 # Azeem's target (23 Nov 2026): 100 first emails SENT every day, 25 per region.
 # The finder qualifies as many businesses as it takes to keep every region stocked.
 REGION_DAILY_NEW = {"australia": 25, "uae": 25, "uk": 25, "na": 25}
-# WhatsApp plan (Azeem, 4 Dec ~4 PM): 10 new per region on Mon/Wed/Fri. The finder (Sun/Tue/Thu nights) tops the
-# unsent WhatsApp queue of each region up to this.
-WA_QUEUE_PER_REGION = 10
+# WhatsApp plan v2 (Azeem, 21 Dec 2026): the laptop sender sends up to 50 new a day (ramp 20/35/50) shared by
+# all regions, about 12 per region at full speed. The finder now runs EVERY night and tops the unsent WhatsApp
+# queue of each region up to this (about 2-3 days of stock), so the queue never runs dry.
+WA_QUEUE_PER_REGION = 30
 DAILY_TARGET = sum(REGION_DAILY_NEW.values())   # 100 first emails a day
 # UAE overflow (26 Nov 2026): UAE slots its own leads can't fill go to these regions, so the total stays 100.
 OVERFLOW_FROM = "uae"
