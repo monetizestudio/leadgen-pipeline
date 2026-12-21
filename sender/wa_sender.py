@@ -103,7 +103,8 @@ FOLLOWUP = {
             "quick chat about {company}?"),
     },
     "Excel": {
-        1: "Hi {first_name}, just following up on my last message. Shall we pick this up again?",
+        1: ("Hi {first_name}, just following up on my last message in case it got buried. Would a quick chat this "
+            "week work for you?"),
         2: ("Hi {first_name}, we're planning next month's shoots now. Would you like me to pencil in {company}?"),
     },
     "Referral": {
