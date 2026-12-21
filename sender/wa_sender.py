@@ -61,6 +61,7 @@ BRAKE_HOURS = 6
 UPDATE_EVERY_MIN = 180         # look for a newer version on GitHub this often
 OFFER_DAYS = range(1, 8)       # monthly offer goes out on the 1st-7th of the month (their local date)
 LEADS_DB = "41e3ff41f39f81bc9a1cc6646c5ba814"
+RUNS_DB = "41e3ff41f39f8162bed5f2011e55ae06"      # Daily Runs: one results row per day
 RAW = "https://raw.githubusercontent.com/monetizestudio/leadgen-pipeline/main/sender/"
 UPDATE_FILES = ["wa_sender.py", "offers.json"]
 REGION_OF_PREFIX = [("971", "uae"), ("44", "uk"), ("61", "australia"), ("92", "pk"), ("1", "na")]
@@ -598,12 +599,15 @@ class WhatsApp:
 
 
 # ---------------------------------------------------------------- one job
-def handle_reply(lead, texts):
+def handle_reply(lead, texts, state):
     said = " | ".join(t.replace("\n", " ") for t in texts)[-400:]
     moved = lead["source"] == "Referral" and any(w in said.lower() for w in MOVED_WORDS)
     update(lead["id"], {"Status": sel("Replied"), "Next follow-up": d(None),
                         "Reply": txt(("MOVED? " if moved else "") + said),
+                        "Date replied": d(dt.datetime.now(HOME_TZ).date()),
                         "Last touch": d(dt.datetime.now(HOME_TZ).date())})
+    bump(state, "replies", lead)
+    bump(state, f"reply_on:{min(max(lead['touches'], 1), 4)}")     # which message they answered
     log(f"REPLIED: {lead['business']} (+{lead['phone']}): {said[:120]}")
     ping(f"🔴 ACTION: {lead['business'] or lead['first_name']} replied on WhatsApp",
          f"+{lead['phone']} ({lead['source']}): {said[:300]}\n"
@@ -620,7 +624,7 @@ def check_reply(wa, lead, state):
     texts = new_incoming(wa.messages(), state.get("sent", {}).get(lead["id"], []),
                          state.get("known_in", {}).get(lead["id"], []))
     if texts and not is_auto_reply(texts):
-        handle_reply(lead, texts)
+        handle_reply(lead, texts, state)
         return True
     return False
 
@@ -629,9 +633,10 @@ def fail(lead, state, why):
     n = state.setdefault("fails", {}).get(lead["id"], 0) + 1
     state["fails"][lead["id"]] = n
     state["fail_run"] = state.get("fail_run", 0) + 1
+    bump(state, "failed")
     log(f"FAILED {n}/2: {lead['business']} (+{lead['phone']}): {why}")
     if n >= 2:
-        update(lead["id"], {"Status": sel("Bounced"), "Reply": txt(f"WhatsApp send failed twice: {why}"),
+        update(lead["id"], {"Status": sel("Bounced"), "Last touch": d(dt.datetime.now(HOME_TZ).date()), "Reply": txt(f"WhatsApp send failed twice: {why}"),
                             "Next follow-up": d(None)})
         state.setdefault("skip", []).append(lead["id"])
     if state["fail_run"] >= FAIL_BRAKE:
@@ -641,6 +646,50 @@ def fail(lead, state, why):
         ping("ACTION: WhatsApp sender paused itself", f"{FAIL_BRAKE} messages in a row failed. Paused for "
              f"{BRAKE_HOURS} hours to protect the number. Check WhatsApp on the business phone for a warning, "
              "and tell Claude.", loud=True)
+
+
+def bump(state, key, lead=None):
+    """Count one event for today's results row (Karachi date), in total and per source. Kept in the state file so
+    a restart (update or crash) never loses the day's numbers."""
+    day = dt.datetime.now(HOME_TZ).date().isoformat()
+    st = state.setdefault("stats", {}).setdefault(day, {})
+    st[key] = st.get(key, 0) + 1
+    if lead is not None:
+        k = f"{key}:{lead['source']}"
+        st[k] = st.get(k, 0) + 1
+    for old in [k for k in state["stats"] if k < (dt.date.fromisoformat(day) - dt.timedelta(days=40)).isoformat()]:
+        state["stats"].pop(old)
+
+
+SRC_SHORT = {"Scraped": "scraped", "Excel": "Excel", "Referral": "referral", "LinkedIn": "LinkedIn",
+             "Past client": "past clients"}
+
+
+def results_notes(st, queued):
+    """One line for the Daily Runs row, in a fixed format the monthly scorecard adds up."""
+    def part(key):
+        bits = [f"{SRC_SHORT[s]} {st[f'{key}:{s}']}" for s in SRC_SHORT if st.get(f"{key}:{s}")]
+        return f"{st.get(key, 0)}" + (f" ({', '.join(bits)})" if bits else "")
+    by_msg = ", ".join(f"{name} {st[k]}" for k, name in (("reply_on:1", "first msg"), ("reply_on:2", "FU1"),
+                                                         ("reply_on:3", "FU2"), ("reply_on:4", "FU3"))
+                       if st.get(k))
+    return (f"New {part('new')}. Follow-ups {part('followups')}. Offers {st.get('offers', 0)}. "
+            f"Replies {part('replies')}" + (f" [after: {by_msg}]" if by_msg else "") + ". "
+            f"Dead {st.get('dead', 0)}. Not on WhatsApp {st.get('not_on_wa', 0)}. Failed {st.get('failed', 0)}. "
+            f"Queued now: {queued}.")
+
+
+def write_results_row(state, day, queued):
+    """Daily Runs row 'WhatsApp daily YYYY-MM-DD' for a finished Karachi day (once)."""
+    st = state.get("stats", {}).get(day, {})
+    target = ramp_today(state, dt.date.fromisoformat(day))
+    notion("POST", "/pages", {"parent": {"database_id": RUNS_DB}, "properties": {
+        "Run": {"title": [{"text": {"content": f"WhatsApp daily {day}"}}]}, "Channel": sel("WhatsApp"),
+        "Date": {"date": {"start": day}}, "Target": {"number": target}, "Done": {"number": st.get("new", 0)},
+        "Result": sel("Done" if st.get("new", 0) >= target else "Partial"),
+        "Notes": txt(results_notes(st, queued))}})
+    state.setdefault("reported", []).append(day)
+    state["reported"] = state["reported"][-60:]
 
 
 def remember_sent(state, lead, text):
@@ -653,17 +702,16 @@ def remember_sent(state, lead, text):
     state["fail_run"] = 0
 
 
-def do_job(wa, job, state, stats):
+def do_job(wa, job, state):
     """Run one job. Returns True if a message was SENT (so the 90-120 s gap applies)."""
     kind, lead = job[0], job[1]
     today = local_today(lead["region"])
     if kind in ("followup", "dead") and check_reply(wa, lead, state):
-        stats["replies"] += 1
         return False
     if kind == "dead":
-        update(lead["id"], {"Status": sel("Dead"), "Next follow-up": d(None)})
+        update(lead["id"], {"Status": sel("Dead"), "Next follow-up": d(None), "Last touch": d(today)})
         log(f"DEAD (no reply): {lead['business']}")
-        stats["dead"] += 1
+        bump(state, "dead", lead)
         return False
     if kind == "new":
         text = first_message(lead)
@@ -676,9 +724,9 @@ def do_job(wa, job, state, stats):
         return False
     res = wa.open_chat(lead["phone"], text)
     if res == "invalid":
-        update(lead["id"], {"Status": sel("Bounced"), "Reply": txt("Not on WhatsApp"), "Next follow-up": d(None)})
+        update(lead["id"], {"Status": sel("Bounced"), "Last touch": d(dt.datetime.now(HOME_TZ).date()), "Reply": txt("Not on WhatsApp"), "Next follow-up": d(None)})
         log(f"NOT ON WHATSAPP: {lead['business']} (+{lead['phone']})")
-        stats["not_on_wa"] += 1
+        bump(state, "not_on_wa", lead)
         state.setdefault("skip", []).append(lead["id"])
         return False
     if res != "ok":
@@ -688,7 +736,7 @@ def do_job(wa, job, state, stats):
         history = wa.messages()
         incoming = [t for way, t in history if way == "in"]
         if lead["source"] in ("Scraped", "LinkedIn") and incoming and not is_auto_reply(incoming):
-            handle_reply(lead, incoming[-3:])       # they already wrote to the business number: Azeem's
+            handle_reply(lead, incoming[-3:], state)       # they already wrote to the business number: Azeem's
             return False
         state.setdefault("known_in", {})[lead["id"]] = [snippet(t) for t in incoming[-20:]]
     if not wa.send_open():
@@ -704,18 +752,18 @@ def do_job(wa, job, state, stats):
             state.setdefault("new", {}).setdefault(day, {})
             state["new"][day][lead["region"]] = state["new"][day].get(lead["region"], 0) + 1
             state.setdefault("first_day", dt.datetime.now(HOME_TZ).date().isoformat())
-        stats["new"] += 1
+        bump(state, "new", lead)
     elif kind == "offer":
         month = today.strftime("%Y-%m")
         state.setdefault("offers", {}).setdefault(month, []).append(lead["id"])
         update(lead["id"], {"Touches": {"number": lead["touches"] + 1}, "Last touch": d(today)})
-        stats["offers"] += 1
+        bump(state, "offers", lead)
     else:
         n = job[2]
         start = dt.date.fromisoformat(lead["contacted"])
         nxt = start + dt.timedelta(days=FOLLOWUP_AFTER.get(n + 1, DEAD_AFTER_DAYS))   # next FU, or the Dead day
         update(lead["id"], {"Touches": {"number": n + 1}, "Last touch": d(today), "Next follow-up": d(nxt)})
-        stats["followups"] += 1
+        bump(state, "followups", lead)
     log(f"SENT {kind}{' ' + str(job[2]) if kind == 'followup' else ''}: {lead['business']} (+{lead['phone']}, "
         f"{lead['source']}, {lead['region']})")
     return True
@@ -769,7 +817,6 @@ def main():
     if check_updates(state):
         save_state(state)
         restart()
-    stats = {"new": 0, "followups": 0, "offers": 0, "replies": 0, "dead": 0, "not_on_wa": 0}
     summary_day = dt.datetime.now(HOME_TZ).date()
     wa = WhatsApp()
     new_version = False
@@ -794,7 +841,7 @@ def main():
                 fetched = 0
             else:
                 try:
-                    sent = do_job(wa, job, state, stats)
+                    sent = do_job(wa, job, state)
                 except Exception as e:
                     log(f"error on {job[1]['business']}: {e}")
                     traceback.print_exc()
@@ -804,17 +851,21 @@ def main():
                 fetched = min(fetched, time.time() - 540)               # re-read Notion within a minute
                 save_state(state)
                 if sent:
-                    stats["replies"] += sweep_replies(wa, leads, state, time.time() + gap_seconds())
+                    sweep_replies(wa, leads, state, time.time() + gap_seconds())
             save_state(state)
             now = dt.datetime.now(HOME_TZ)
-            if now.date() != summary_day:                # daily summary just after midnight Karachi time
-                ping(f"📱 WhatsApp sender, {summary_day:%d %b}",
-                     f"First messages {stats['new']}, follow-ups {stats['followups']}, offers {stats['offers']}, "
-                     f"replies handed to you {stats['replies']}, dead {stats['dead']}, "
-                     f"not on WhatsApp {stats['not_on_wa']}. Still queued: {queue_report(leads)}.",
-                     loud=queue_report(leads) == "EMPTY")
-                stats = {k: 0 for k in stats}
+            if now.date() != summary_day:                # daily results just after midnight Karachi time
+                day = summary_day.isoformat()
                 summary_day = now.date()
+                if day not in state.get("reported", []):
+                    queued = queue_report(leads)
+                    note = results_notes(state.get("stats", {}).get(day, {}), queued)
+                    try:
+                        write_results_row(state, day, queued)
+                    except Exception as e:
+                        log(f"results row for {day} failed: {e}")
+                    ping(f"📱 WhatsApp sender, {dt.date.fromisoformat(day):%d %b}", note, loud=queued == "EMPTY")
+                    save_state(state)
     except KeyboardInterrupt:
         log("Stopped by you.")
     except Exception as e:

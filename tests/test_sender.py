@@ -169,3 +169,15 @@ def test_all_followup_texts_render_and_auto_greeting():
 
 def test_offers_file_is_valid_json():
     json.loads((Path(__file__).parent.parent / "sender" / "offers.json").read_text(encoding="utf-8"))
+
+
+def test_daily_results_are_counted_per_source_and_kept_in_state():
+    st = {}
+    ws.bump(st, "new", lead(source="Excel"))
+    ws.bump(st, "new", lead())
+    ws.bump(st, "replies", lead(source="Referral"))
+    ws.bump(st, "reply_on:2")
+    day = next(iter(st["stats"]))
+    note = ws.results_notes(st["stats"][day], "UAE 12, UK 30")
+    assert note.startswith("New 2 (scraped 1, Excel 1). Follow-ups 0. Offers 0. Replies 1 (referral 1) [after: FU1 1].")
+    assert note.endswith("Queued now: UAE 12, UK 30.")

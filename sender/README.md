@@ -31,6 +31,15 @@ All leads live in the Notion **Leads** database (Channel = WhatsApp). Seven sour
 - Pings: started, every reply (loud), daily summary with how many leads are still queued per country
   (loud if empty), logged out (loud), crash (loud), self-pause (loud).
 
+## Tracking (for the 4-month review)
+- Each reply writes **Date replied** on the lead; Touches at that moment shows which message got the reply.
+- Just after midnight it writes a **Daily Runs** row "WhatsApp daily YYYY-MM-DD" (new messages per source,
+  follow-ups, offers, replies per source and per message, dead, not on WhatsApp, failed, queue left).
+- On the 1st of each month GitHub writes "Monthly scorecard YYYY-MM" (workflow scorecard.yml), for that month
+  and the running total since 21 Dec 2026.
+- Azeem's part: when a lead books, set Status **Meeting** and fill **Meeting date**. Move replies you've worked to
+  Interested / Later / Not interested so the scorecard can tell handled replies from forgotten ones.
+
 ## Updates without touching the laptop
 Every 3 hours it downloads the newest `wa_sender.py` and `offers.json` from GitHub
 (monetizestudio/leadgen-pipeline, main branch) and restarts itself if they changed. Claude makes every change on
