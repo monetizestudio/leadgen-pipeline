@@ -1,0 +1,7 @@
+{
+  "_how": "Live test set by Claude. Until 'until', these numbers get their first message right away, outside batches and business hours (still 90-120 s apart). Ignored after 'until'.",
+  "until": "2026-12-21T21:30:00+05:00",
+  "phones": ["+923240298315",
+             "+923049434848", "+923319331717", "+923177177777", "+923432012038", "+923002577249",
+             "+923177555517", "+923359278673", "+923322081670", "+923219408505", "+923044449827"]
+}
