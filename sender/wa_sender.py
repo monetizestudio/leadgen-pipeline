@@ -58,12 +58,13 @@ SOURCE_ORDER = {"Excel": 0, "Referral": 1, "Scraped": 2}   # inside a region: Ex
 RECHECK_HOURS = 8              # open each contacted lead's chat for a reply at least this often
 FAIL_BRAKE = 5                 # this many failed sends in a row -> pause BRAKE_HOURS and ping (ban protection)
 BRAKE_HOURS = 6
-UPDATE_EVERY_MIN = 180         # look for a newer version on GitHub this often
+UPDATE_EVERY_MIN = 30          # look for a newer version (and test.json / PAUSED) on GitHub this often
 OFFER_DAYS = range(1, 8)       # monthly offer goes out on the 1st-7th of the month (their local date)
 LEADS_DB = "41e3ff41f39f81bc9a1cc6646c5ba814"
 RUNS_DB = "41e3ff41f39f8162bed5f2011e55ae06"      # Daily Runs: one results row per day
 RAW = "https://raw.githubusercontent.com/monetizestudio/leadgen-pipeline/main/sender/"
-UPDATE_FILES = ["wa_sender.py", "offers.json"]
+UPDATE_FILES = ["wa_sender.py", "offers.json", "test.json"]
+RESET_TOKEN = "2026-12-21-fix1"   # changing this clears the self-pause, failure counts and skip list once
 REGION_OF_PREFIX = [("971", "uae"), ("44", "uk"), ("61", "australia"), ("92", "pk"), ("1", "na")]
 REGION_OF_COUNTRY = {"UAE": "uae", "UK": "uk", "US": "na", "Canada": "na", "Australia": "australia",
                      "Pakistan": "pk"}
@@ -479,6 +480,18 @@ def sent_today(state, now=None):
                                          else now.astimezone(HOME_TZ).date().isoformat(), 0)
 
 
+def load_test(now=None):
+    """sender/test.json (set by Claude on GitHub): {"until": ISO time, "phones": [...]}. Until then, those leads
+    get their first message right away, outside batches and hours (still 90-120 s apart, still the daily max)."""
+    try:
+        t = json.loads((HERE / "test.json").read_text(encoding="utf-8"))
+        until = dt.datetime.fromisoformat(t.get("until", ""))
+    except (OSError, ValueError, TypeError):
+        return set()
+    now = now or dt.datetime.now(dt.timezone.utc)
+    return {re.sub(r"\D", "", p) for p in t.get("phones", [])} if now < until else set()
+
+
 def next_job(leads, state, now=None):
     """The next thing to do, most important first:
        ('dead', lead) any time  >  ('followup', lead, n)  >  ('new', lead) for LinkedIn  >  ('offer', lead)
@@ -491,12 +504,16 @@ def next_job(leads, state, now=None):
     paused = state.get("paused") or state.get("brake_until", 0) > now.timestamp()
     jobs = []
     allowed = {}
+    test = load_test(now)
     for l in leads:
         if l["id"] in skip:
             continue
         today = local_today(l["region"], now)
         if is_dead(l, today):
             jobs.append((0, 0, "", ("dead", l)))
+            continue
+        if l["phone"] in test and l["status"] == "Queued" and not capped and not paused:
+            jobs.append((2, 0, "", ("new", l)))
             continue
         if capped or paused or not in_hours(l["region"], now):
             continue
@@ -572,9 +589,32 @@ class WhatsApp:
             time.sleep(1)
         return "error"
 
+    BOX = "footer div[contenteditable='true'], div[contenteditable='true'][data-tab='10']"
+    ROWS = "div[data-id^='true_'], div[data-id^='false_']"
+
+    def _box(self):
+        loc = self.page.locator(self.BOX)
+        return loc.last if loc.count() else None
+
+    def out_count(self):
+        return max(self.page.locator("div[data-id^='true_']").count(), self.page.locator("div.message-out").count())
+
     def messages(self):
-        """[(direction, text)] for the loaded messages of the open chat, in order. Direction 'in' = they wrote."""
-        out = []
+        """[(direction, text)] for the loaded messages of the open chat, in order. Direction 'in' = they wrote.
+        Uses data-id (true_ = sent by us, false_ = theirs); falls back to the message-in/out classes."""
+        out, seen = [], set()
+        rows = self.page.locator(self.ROWS).all()
+        if rows:
+            for el in rows:
+                try:
+                    did = el.get_attribute("data-id", timeout=2000) or ""
+                    if did in seen:
+                        continue
+                    seen.add(did)
+                    out.append(("out" if did.startswith("true_") else "in", el.inner_text(timeout=2000)))
+                except Exception:
+                    continue
+            return out
         for el in self.page.locator("div.message-in, div.message-out").all():
             try:
                 cls = el.get_attribute("class", timeout=2000) or ""
@@ -583,20 +623,47 @@ class WhatsApp:
                 continue
         return out
 
-    def send_open(self):
-        """Press Enter in the open chat (text already typed by the link). True once the message shows up."""
-        before = self.page.locator("div.message-out").count()
-        box = self.page.locator("footer div[contenteditable='true']").last
-        if not box.inner_text(timeout=5000).strip():
+    def send_open(self, text):
+        """Send `text` in the open chat. The link usually pre-types it; if not, it is typed here. True once WhatsApp
+        shows a new outgoing message or the typing box empties after Enter (= sent)."""
+        box = self._box()
+        if box is None:
             return False
+        typed = box.inner_text(timeout=5000).strip()
+        if snippet(text)[:25] not in snippet(typed):
+            box.click()
+            self.page.keyboard.press("Control+A")
+            self.page.keyboard.press("Backspace")
+            self.page.keyboard.insert_text(text)
+            time.sleep(1)
+        before = self.out_count()
         box.click()
+        self.page.keyboard.press("End")
         self.page.keyboard.press("Enter")
-        for _ in range(30):
-            if self.page.locator("div.message-out").count() > before:
+        for i in range(30):
+            time.sleep(1)
+            if self.out_count() > before:
                 time.sleep(2)
                 return True
-            time.sleep(1)
+            b = self._box()
+            if i >= 2 and b is not None and not b.inner_text(timeout=3000).strip():
+                time.sleep(2)
+                return True
         return False
+
+    def debug(self):
+        """What the page looks like, for a Notion debug row when a send fails (no message text)."""
+        q = lambda sel: self.page.locator(sel).count()  # noqa: E731
+        try:
+            b = self._box()
+            blen = len(b.inner_text(timeout=3000)) if b is not None else -1
+            foot = self.page.locator("footer").first.evaluate(
+                "e => e.outerHTML.replace(/>[^<]*</g, '><').slice(0, 700)") if q("footer") else "no footer"
+        except Exception as e:
+            blen, foot = -2, f"error {e}"[:200]
+        return (f"url={self.page.url[:60]} footer={q('footer')} box={q(self.BOX)} tab10={q('[data-tab=\'10\']')} "
+                f"out_dataid={q('div[data-id^=\'true_\']')} in_dataid={q('div[data-id^=\'false_\']')} "
+                f"message-out={q('div.message-out')} message-in={q('div.message-in')} boxlen={blen} | {foot}")
 
 
 # ---------------------------------------------------------------- one job
@@ -693,6 +760,22 @@ def write_results_row(state, day, queued):
     state["reported"] = state["reported"][-60:]
 
 
+def debug_row(wa, state, lead):
+    """Write what WhatsApp Web looked like to Notion Daily Runs (max 4 a day) so Claude can fix selectors remotely."""
+    day = dt.datetime.now(HOME_TZ).date().isoformat()
+    n = state.setdefault("debug_day", {}).get(day, 0)
+    if n >= 4:
+        return
+    state["debug_day"] = {day: n + 1}
+    try:
+        notion("POST", "/pages", {"parent": {"database_id": RUNS_DB}, "properties": {
+            "Run": {"title": [{"text": {"content": f"Sender debug {dt.datetime.now(HOME_TZ):%Y-%m-%d %H:%M}"}}]},
+            "Channel": sel("WhatsApp"), "Date": {"date": {"start": day}}, "Result": sel("Failed"),
+            "Notes": txt(f"{lead['business']} +{lead['phone']}: {wa.debug()}")}})
+    except Exception as e:
+        log(f"debug row failed: {e}")
+
+
 def remember_sent(state, lead, text):
     state.setdefault("sent", {}).setdefault(lead["id"], []).append(snippet(text))
     state["sent"][lead["id"]] = state["sent"][lead["id"]][-6:]
@@ -740,7 +823,11 @@ def do_job(wa, job, state):
             handle_reply(lead, incoming[-3:], state)       # they already wrote to the business number: Azeem's
             return False
         state.setdefault("known_in", {})[lead["id"]] = [snippet(t) for t in incoming[-20:]]
-    if not wa.send_open():
+    already = any(way == "out" and snippet(text)[:40] in snippet(t) for way, t in wa.messages())
+    if already:
+        log(f"already in the chat (an earlier try did send): {lead['business']}")
+    elif not wa.send_open(text):
+        debug_row(wa, state, lead)
         fail(lead, state, "message did not send")
         return False
     remember_sent(state, lead, text)
@@ -748,7 +835,7 @@ def do_job(wa, job, state):
         update(lead["id"], {"Status": sel("Contacted"), "Touches": {"number": 1}, "Date contacted": d(today),
                             "Last touch": d(today), "Outreach day": d(today),
                             "Next follow-up": d(today + dt.timedelta(days=FOLLOWUP_AFTER[1]))})
-        if lead["source"] != "LinkedIn":
+        if lead["source"] != "LinkedIn" and lead["phone"] not in load_test():
             day = today.isoformat()
             state.setdefault("new", {}).setdefault(day, {})
             state["new"][day][lead["region"]] = state["new"][day].get(lead["region"], 0) + 1
@@ -815,6 +902,11 @@ def main():
     if not ENV.get("NOTION_TOKEN"):
         sys.exit("NOTION_TOKEN missing: put it in sender/.env (see README.md).")
     state = load_state()
+    if state.get("reset_token") != RESET_TOKEN:          # one-off reset pushed from GitHub
+        for k in ("brake_until", "fail_run", "fails", "skip"):
+            state.pop(k, None)
+        state["reset_token"] = RESET_TOKEN
+        save_state(state)
     if check_updates(state):
         save_state(state)
         restart()

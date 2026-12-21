@@ -181,3 +181,20 @@ def test_daily_results_are_counted_per_source_and_kept_in_state():
     note = ws.results_notes(st["stats"][day], "UAE 12, UK 30")
     assert note.startswith("New 2 (scraped 1, Excel 1). Follow-ups 0. Offers 0. Replies 1 (referral 1) [after: FU1 1].")
     assert note.endswith("Queued now: UAE 12, UK 30.")
+
+
+def test_test_json_sends_listed_leads_right_away(tmp_path, monkeypatch):
+    monkeypatch.setattr(ws, "HERE", tmp_path)
+    night = dt.datetime(2026, 12, 21, 14, 0, tzinfo=UTC)               # 19:00 Karachi: outside batches
+    z = lead(id="z", phone="923240298315", region="pk", source="Excel")
+    assert ws.next_job([z], {}, night) is None
+    (tmp_path / "test.json").write_text(json.dumps({"until": "2026-12-21T21:30:00+05:00",
+                                                     "phones": ["+923240298315"]}))
+    assert ws.next_job([z], {}, night)[1]["id"] == "z"
+    assert ws.next_job([z], {}, night.replace(hour=17)) is None        # 22:00 Karachi: test over
+    assert ws.next_job([z], {"paused": True}, night) is None
+
+
+def test_repo_test_json_is_valid():
+    t = json.loads((Path(__file__).parent.parent / "sender" / "test.json").read_text(encoding="utf-8"))
+    dt.datetime.fromisoformat(t["until"])
