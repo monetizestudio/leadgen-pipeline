@@ -21,8 +21,15 @@ SELF-UPDATING: every few hours it downloads the newest wa_sender.py and offers.j
 can change wording, numbers or the monthly offer without touching the laptop. A file called sender/PAUSED in
 the repo pauses all sending until it is removed.
 
-Start:  python wa_sender.py          (first time: scan the QR code with the business phone)
-Stop:   close the window or press Ctrl+C. It picks up where it left off next time.
+CONTROL PANEL (22 Dec 2026, Azeem asked for a dashboard both of us can control): Notion page
+"WhatsApp Sender Control" (Lead Gen HQ). Switch Run/Pause and an optional "New per day" cap are read every
+2 minutes; the sender writes Heartbeat, State, sent/failed/replies today, queue left, last message, last error
+and version there every few minutes. GitHub (watchdog.yml) pings the phone if the Heartbeat goes stale.
+
+Start:  run_hidden.vbs (no black window), or automatically with Windows after install_autostart.bat once.
+        First time: python wa_sender.py and scan the QR code with the business phone.
+Stop:   Switch = Pause in Notion (keeps watching replies), or stop_sender.bat (stops completely).
+        Only one copy can run at a time (a second one exits straight away).
 Setup:  see README.md in this folder.
 """
 import datetime as dt
@@ -64,7 +71,16 @@ LEADS_DB = "41e3ff41f39f81bc9a1cc6646c5ba814"
 RUNS_DB = "41e3ff41f39f8162bed5f2011e55ae06"      # Daily Runs: one results row per day
 RAW = "https://raw.githubusercontent.com/monetizestudio/leadgen-pipeline/main/sender/"
 UPDATE_FILES = ["wa_sender.py", "offers.json", "test.json"]
+# Windows helper files, fetched from GitHub too (byte for byte). sender_loop.bat is only fetched when missing,
+# never replaced: Windows reads a running .bat line by line, so changing it under itself would break it.
+HELPER_FILES = ["run_hidden.vbs", "stop_sender.bat", "install_autostart.bat", "remove_autostart.bat"]
+HELPER_IF_MISSING = ["sender_loop.bat"]
 RESET_TOKEN = "2026-12-21-fix1"   # changing this clears the self-pause, failure counts and skip list once
+CONTROL_DB = "43e3ff41f39f81799133eccfa6bb9074"   # Notion "WhatsApp Sender Control" > "Sender switch + live status"
+CONTROL_EVERY_SEC = 120        # read Switch / New per day this often
+STATUS_EVERY_SEC = 300         # write the Heartbeat + live numbers this often
+LOCK_PORT = 47652              # only one copy runs: the first one holds this local port
+VERSION = "2026-12-22 control panel"
 REGION_OF_PREFIX = [("971", "uae"), ("44", "uk"), ("61", "australia"), ("92", "pk"), ("1", "na")]
 REGION_OF_COUNTRY = {"UAE": "uae", "UK": "uk", "US": "na", "Canada": "na", "Australia": "australia",
                      "Pakistan": "pk"}
@@ -209,6 +225,12 @@ def ramp_today(state, day):
     return RAMP[min(week, len(RAMP) - 1)]
 
 
+def new_today(state, day):
+    """New first messages for the day: the ramp, or the control panel's "New per day" if that is lower."""
+    limit = state.get("limit")
+    return ramp_today(state, day) if limit is None else max(0, min(ramp_today(state, day), int(limit)))
+
+
 def render(template, lead, observation=""):
     return template.format(
         first_name=lead["first_name"] or "there", company=lead["business"] or "your business",
@@ -308,6 +330,20 @@ def check_updates(state):
         path.write_text(r.text, encoding="utf-8")
         log(f"UPDATED {name} from GitHub")
         restart = restart or name.endswith(".py")
+    for name in HELPER_FILES + HELPER_IF_MISSING:
+        path = HERE / name
+        if name in HELPER_IF_MISSING and path.exists():
+            continue
+        try:
+            r = requests.get(RAW + name, timeout=30, params={"t": int(time.time())})
+        except requests.RequestException:
+            continue
+        if r.status_code == 200 and r.content.strip() and (not path.exists() or path.read_bytes() != r.content):
+            try:
+                path.write_bytes(r.content)
+                log(f"UPDATED {name} from GitHub")
+            except OSError as e:
+                log(f"could not save {name}: {e}")
     try:
         r = requests.get(RAW + "PAUSED", timeout=30, params={"t": int(time.time())})
         paused = r.status_code == 200
@@ -436,7 +472,7 @@ def day_plan(leads, state, day):
     plans = state.setdefault("plan", {})
     key = day.isoformat()
     if key not in plans:
-        total = ramp_today(state, day)
+        total = new_today(state, day)
         queued = {}
         for l in leads:
             if l["status"] == "Queued" and l["source"] != "LinkedIn":
@@ -501,7 +537,8 @@ def next_job(leads, state, now=None):
     skip = set(state.get("skip", []))
     home_day = now.astimezone(HOME_TZ).date()
     capped = sent_today(state, now) >= DAILY_MAX_FACTOR * ramp_today(state, home_day)
-    paused = state.get("paused") or state.get("brake_until", 0) > now.timestamp()
+    paused = (state.get("paused") or state.get("panel_paused")
+              or state.get("brake_until", 0) > now.timestamp())
     jobs = []
     allowed = {}
     test = load_test(now)
@@ -702,6 +739,7 @@ def fail(lead, state, why):
     state["fails"][lead["id"]] = n
     state["fail_run"] = state.get("fail_run", 0) + 1
     bump(state, "failed")
+    state["last_error"] = f"{dt.datetime.now(HOME_TZ):%d %b %H:%M} {lead['business']}: {why}"
     log(f"FAILED {n}/2: {lead['business']} (+{lead['phone']}): {why}")
     if n >= 2:
         update(lead["id"], {"Status": sel("Bounced"), "Last touch": d(dt.datetime.now(HOME_TZ).date()), "Reply": txt(f"WhatsApp send failed twice: {why}"),
@@ -854,6 +892,9 @@ def do_job(wa, job, state):
         bump(state, "followups", lead)
     log(f"SENT {kind}{' ' + str(job[2]) if kind == 'followup' else ''}: {lead['business']} (+{lead['phone']}, "
         f"{lead['source']}, {lead['region']})")
+    label = {"new": "first message", "offer": "monthly offer"}.get(kind, f"follow-up {job[2]}")
+    state["last_sent"] = f"{dt.datetime.now(HOME_TZ):%d %b %H:%M} {label} to {lead['business']} (+{lead['phone']})"
+    state["last_sent_at"] = time.time()
     return True
 
 
@@ -863,7 +904,7 @@ def sweep_replies(wa, leads, state, until):
     todo = sorted((l for l in leads if l["status"] == "Contacted"), key=lambda l: checked.get(l["id"], 0))
     replies = 0
     for l in todo:
-        if time.time() > until - 20:
+        if time.time() > until - 20 or STOP_FILE.exists():
             break
         if time.time() - checked.get(l["id"], 0) < RECHECK_HOURS * 3600:
             break
@@ -873,7 +914,7 @@ def sweep_replies(wa, leads, state, until):
                 replies += 1
         except Exception as e:
             log(f"reply check failed for {l['business']}: {e}")
-    while time.time() < until:
+    while time.time() < until and not STOP_FILE.exists():
         time.sleep(1)
     return replies
 
@@ -888,6 +929,104 @@ def queue_report(leads):
 
 
 RESTART_CODE = 3
+STOP_CODE = 5                  # start_sender.bat stops for good on this (stopped by you, or already running)
+STOP_FILE = HERE / "STOP"      # stop_sender.bat creates it; start_sender.bat removes it
+
+
+# ---------------------------------------------------------------- control panel (Notion) + one copy only
+def single_instance():
+    """Hold a local port so a second copy (double start, autostart + manual) exits at once instead of sending
+    the same messages twice."""
+    import socket
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(("127.0.0.1", LOCK_PORT))
+        sock.listen(1)
+    except OSError:
+        log("Another copy of the sender is already running, so this one stops.")
+        sys.exit(STOP_CODE)
+    try:
+        (HERE / "sender.pid").write_text(str(os.getpid()))
+    except OSError:
+        pass
+    return sock
+
+
+def read_control(state):
+    """Read Switch (Run/Pause) and New per day from Notion. Keeps the last known values if Notion is down."""
+    try:
+        rows = notion("POST", f"/databases/{CONTROL_DB}/query", {"page_size": 1}).get("results", [])
+    except Exception as e:
+        log(f"control panel not reachable, keeping last settings: {str(e)[:120]}")
+        return
+    if not rows:
+        return
+    pr = rows[0]["properties"]
+    state["control_id"] = rows[0]["id"]
+    paused = _plain(pr.get("Switch")) == "Pause"
+    if paused != state.get("panel_paused", False):
+        log("PAUSED from the Notion control panel (replies are still watched)." if paused
+            else "Switch back on Run in Notion: sending again.")
+        ping("WhatsApp sender " + ("PAUSED" if paused else "running again"),
+             "Switch set to Pause in Notion. Nothing goes out until it is Run again." if paused
+             else "Switch set to Run in Notion.")
+    state["panel_paused"] = paused
+    limit = _plain(pr.get("New per day"))
+    limit = None if limit in ("", None) else max(0, int(limit))
+    if limit != state.get("limit"):
+        log(f"New per day from Notion: {limit if limit is not None else 'ramp'}")
+        state["limit"] = limit
+        state["plan"] = {}                               # share the new number out again
+    return True
+
+
+def status_label(state, leads, now=None):
+    now = now or dt.datetime.now(dt.timezone.utc)
+    if state.get("panel_paused") or state.get("paused"):
+        return "Paused by you"
+    if state.get("brake_until", 0) > now.timestamp():
+        return "Self-paused (failures)"
+    if sent_today(state, now) >= DAILY_MAX_FACTOR * ramp_today(state, now.astimezone(HOME_TZ).date()):
+        return "Daily limit reached"
+    if time.time() - state.get("last_sent_at", 0) < 600:
+        return "Sending"
+    if any(in_hours(r, now) for r in {l["region"] for l in leads}):
+        return "Waiting for batch time"
+    return "Off hours"
+
+
+def status_notes(state, leads, now=None):
+    now = now or dt.datetime.now(dt.timezone.utc)
+    home = now.astimezone(HOME_TZ).date()
+    bits = [f"Today: up to {new_today(state, home)} new first messages"
+            + (" (capped in Notion)" if state.get("limit") is not None else " (ramp)")
+            + f" + follow-ups, never more than {DAILY_MAX_FACTOR * ramp_today(state, home)} messages a day."]
+    if state.get("paused"):
+        bits.append("sender/PAUSED is on GitHub (Claude paused it).")
+    if state.get("brake_until", 0) > now.timestamp():
+        until = dt.datetime.fromtimestamp(state["brake_until"], HOME_TZ)
+        bits.append(f"Self-paused after {FAIL_BRAKE} failed sends in a row, until {until:%d %b %H:%M}.")
+    bits.append(f"Queued per region: {queue_report(leads)}.")
+    return " ".join(bits)
+
+
+def write_status(state, leads, label=None):
+    """Heartbeat + live numbers on the control panel row. Never stops the sender if Notion is down."""
+    if not state.get("control_id"):
+        return
+    now = dt.datetime.now(HOME_TZ)
+    st = state.get("stats", {}).get(now.date().isoformat(), {})
+    props = {"Heartbeat": {"date": {"start": now.isoformat(timespec="seconds")}},
+             "State": sel(label or status_label(state, leads)),
+             "Sent today": {"number": sent_today(state)}, "Failed today": {"number": st.get("failed", 0)},
+             "Replies today": {"number": st.get("replies", 0)},
+             "Queue left": {"number": sum(1 for l in leads if l["status"] == "Queued")},
+             "Last message": txt(state.get("last_sent", "")), "Last error": txt(state.get("last_error", "")),
+             "Version": txt(VERSION), "Notes": txt(status_notes(state, leads))}
+    try:
+        notion("PATCH", f"/pages/{state['control_id']}", {"properties": props})
+    except Exception as e:
+        log(f"status write failed: {str(e)[:120]}")
 
 
 def restart():
@@ -901,6 +1040,7 @@ def main():
     ENV = load_env()
     if not ENV.get("NOTION_TOKEN"):
         sys.exit("NOTION_TOKEN missing: put it in sender/.env (see README.md).")
+    lock = single_instance()  # noqa: F841  (kept open while the sender runs)
     state = load_state()
     if state.get("reset_token") != RESET_TOKEN:          # one-off reset pushed from GitHub
         for k in ("brake_until", "fail_run", "fails", "skip"):
@@ -911,16 +1051,25 @@ def main():
         save_state(state)
         restart()
     summary_day = dt.datetime.now(HOME_TZ).date()
+    read_control(state)
+    write_status(state, [], "Starting")
+    leads = []
     wa = WhatsApp()
-    new_version = False
+    new_version = stopped = False
     try:
         wa.ensure_login()
         log("Sender started.")
         today_ramp = ramp_today(state, summary_day)
         ping("WhatsApp sender started", f"Today up to {today_ramp} new first messages in 2 batches per region, plus "
              f"follow-ups (day 2, 5, 10), 90-120 s apart.")
-        leads, fetched, updated = [], 0, time.time()
+        fetched, updated, controlled, statused = 0, time.time(), time.time(), 0
         while True:
+            if STOP_FILE.exists():
+                stopped = True
+                break
+            if time.time() - controlled > CONTROL_EVERY_SEC:
+                controlled = time.time()
+                read_control(state)
             if time.time() - updated > UPDATE_EVERY_MIN * 60:
                 updated = time.time()
                 if check_updates(state):
@@ -928,10 +1077,12 @@ def main():
                     break
             if time.time() - fetched > 600:              # refresh from Notion every 10 minutes
                 leads, fetched = fetch_leads(), time.time()
+            if time.time() - statused > STATUS_EVERY_SEC:
+                statused = time.time()
+                write_status(state, leads)
             job = next_job(leads, state)
             if not job:
-                sweep_replies(wa, leads, state, time.time() + 300)
-                fetched = 0
+                sweep_replies(wa, leads, state, time.time() + CONTROL_EVERY_SEC)
             else:
                 try:
                     sent = do_job(wa, job, state)
@@ -960,16 +1111,26 @@ def main():
                     ping(f"📱 WhatsApp sender, {dt.date.fromisoformat(day):%d %b}", note, loud=queued == "EMPTY")
                     save_state(state)
     except KeyboardInterrupt:
-        log("Stopped by you.")
+        stopped = True
     except Exception as e:
         log(f"CRASHED: {e}")
         traceback.print_exc()
+        state["last_error"] = f"{dt.datetime.now(HOME_TZ):%d %b %H:%M} CRASHED: {str(e)[:200]}"
+        write_status(state, leads, "Error")
         ping("ACTION: WhatsApp sender stopped", f"It crashed: {str(e)[:300]}. Start it again (start_sender).",
              loud=True)
         raise
     finally:
         save_state(state)
         wa.close()
+    if stopped:
+        log("Stopped by you.")
+        write_status(state, leads, "Stopped by you")
+        try:
+            (HERE / "sender.pid").unlink()
+        except OSError:
+            pass
+        sys.exit(STOP_CODE)
     if new_version:
         restart()
 
