@@ -75,12 +75,12 @@ UPDATE_FILES = ["wa_sender.py", "offers.json", "test.json"]
 # never replaced: Windows reads a running .bat line by line, so changing it under itself would break it.
 HELPER_FILES = ["run_hidden.vbs", "stop_sender.bat", "install_autostart.bat", "remove_autostart.bat"]
 HELPER_IF_MISSING = ["sender_loop.bat"]
-RESET_TOKEN = "2026-12-21-fix1"   # changing this clears the self-pause, failure counts and skip list once
+RESET_TOKEN = "2026-12-22-fix2"   # changing this clears the self-pause, failure counts and skip list once
 CONTROL_DB = "43e3ff41f39f81799133eccfa6bb9074"   # Notion "WhatsApp Sender Control" > "Sender switch + live status"
 CONTROL_EVERY_SEC = 120        # read Switch / New per day this often
 STATUS_EVERY_SEC = 300         # write the Heartbeat + live numbers this often
 LOCK_PORT = 47652              # only one copy runs: the first one holds this local port
-VERSION = "2026-12-22 no-double-send fix"
+VERSION = "2026-12-22 ideas message"
 REGION_OF_PREFIX = [("971", "uae"), ("44", "uk"), ("61", "australia"), ("92", "pk"), ("1", "na")]
 REGION_OF_COUNTRY = {"UAE": "uae", "UK": "uk", "US": "na", "Canada": "na", "Australia": "australia",
                      "Pakistan": "pk"}
@@ -92,26 +92,27 @@ HOME_TZ = ZoneInfo("Asia/Karachi")
 # Placeholders: {first_name} {company} {niche} {city}. No links (spam signal), short, easy to say no to.
 # A lead's own "Message" in Notion is used as its first message when it has one (Claude writes those for
 # Excel, Referral and LinkedIn rows). These are the fallbacks.
+IDEAS_FIRST = ("Hi {first_name}, Azeem here from Monetize Studio. I can put together 3 short Instagram video "
+               "ideas for {company} that could bring in more enquiries this month. Want me to send them here? "
+               "Just reply \"yes\".")
+# Azeem 22 Dec 2026 picked this ("free ideas, reply yes"). Used for Scraped, Excel and Referral first messages,
+# in place of each row's own Message. A "yes" is a reply: loud ping, Azeem (or Claude, from the lead's Notion
+# row) sends the 3 ideas.
 FIRST = {
-    "Scraped": ("Hi {first_name}, Azeem here from Monetize Studio. {observation} We help {niche} businesses get more "
-                "enquiries with project videos and Meta ads. Would a quick audit of how {company} could win more "
-                "enquiries be useful, or is it not a priority right now?"),
+    "Scraped": IDEAS_FIRST,
+    "Excel": IDEAS_FIRST,
+    "Referral": IDEAS_FIRST,
     "LinkedIn": ("Hi {first_name}, Azeem here from Monetize Studio, we connected on LinkedIn. Thanks for sharing "
                  "your number! I'd love to walk you through where {company} could be getting more enquiries from "
                  "Instagram and your website. When suits you for a quick chat this week?"),
-    "Excel": ("Hi {first_name}, Azeem here from Monetize Studio. Hope all is well at {company}! We spoke a while "
-              "back about videos and ads. Is getting more enquiries something you'd like to pick up again?"),
-    "Referral": ("Hi {first_name}, Azeem here from Monetize Studio. Your name came up through a mutual contact. "
-                 "We make project videos and run Meta ads that bring in enquiries. Are you the right person to "
-                 "speak to about marketing at {company}?"),
 }
+USE_TEMPLATE_FIRST = {"Scraped", "Excel", "Referral"}   # these ignore the row's own Message
 FOLLOWUP = {
     "Scraped": {
-        1: ("Hi {first_name}, just bumping this up in case it got buried. Would a quick audit of how {company} "
-            "could win more enquiries be useful?"),
-        2: ("Hi {first_name}, most {niche} businesses we speak to have great projects but very few videos showing "
-            "them, and that's where enquiries slip away. Happy to show you what we'd do for {company}. Worth a "
-            "quick chat?"),
+        1: ("Hi {first_name}, just bumping this in case it got buried. Happy to send those 3 video ideas for "
+            "{company}, just reply \"yes\"."),
+        2: ("Hi {first_name}, most businesses we speak to have great work but very few videos showing it, and "
+            "that's where enquiries slip away. The 3 ideas for {company} are quick to read. Shall I send them?"),
         3: ("Hi {first_name}, I'll leave it here so I don't crowd your messages. If more enquiries for {company} "
             "becomes a priority, just reply here anytime. All the best!"),
     },
@@ -119,17 +120,8 @@ FOLLOWUP = {
         1: ("Hi {first_name}, just making sure this reached you (Azeem from LinkedIn). Is this week good for a "
             "quick chat about {company}?"),
     },
-    "Excel": {
-        1: ("Hi {first_name}, just following up on my last message in case it got buried. Would a quick chat this "
-            "week work for you?"),
-        2: ("Hi {first_name}, we're planning next month's shoots now. Would you like me to pencil in {company}?"),
-    },
-    "Referral": {
-        1: ("Hi {first_name}, just bumping this in case it got buried. Are you the right person for marketing at "
-            "{company}, or is there someone better I should speak to?"),
-        2: ("Hi {first_name}, we make project videos and run ads that bring in enquiries for businesses like "
-            "{company}. Open to a quick 10-minute chat this week?"),
-    },
+    "Excel": {},
+    "Referral": {},
 }
 for _src in ("LinkedIn", "Excel", "Referral"):          # anything not written above uses the Scraped wording
     for _n in (1, 2, 3):
@@ -231,9 +223,25 @@ def new_today(state, day):
     return ramp_today(state, day) if limit is None else max(0, min(ramp_today(state, day), int(limit)))
 
 
+BUSINESS_WORDS = {"foods", "food", "homes", "home", "traders", "trading", "estate", "studio", "studios", "design",
+                  "designs", "group", "co", "ltd", "llc", "interiors", "interior", "properties", "realty", "store",
+                  "mart", "collection", "enterprises", "industries", "builders", "developers", "kitchens", "clothing",
+                  "textiles", "beverages", "restaurant", "cafe", "salon", "pharma", "motors", "furniture"}
+
+
+def company_name(lead):
+    """The business name, or "your business" when the row's Business is just the person's own name (Excel and
+    referral rows often are: "ideas for Saleem Ahmed" would read oddly)."""
+    biz, first = (lead["business"] or "").strip(), (lead["first_name"] or "").strip()
+    words = re.findall(r"[a-z]+", biz.lower())
+    looks_like_a_person = (first and len(words) <= 3 and words and words[0] == first.lower()
+                           and not set(words) & BUSINESS_WORDS)
+    return "your business" if not biz or looks_like_a_person else biz
+
+
 def render(template, lead, observation=""):
     return template.format(
-        first_name=lead["first_name"] or "there", company=lead["business"] or "your business",
+        first_name=lead["first_name"] or "there", company=company_name(lead),
         observation=observation, niche=(lead["niche"] or "design").lower(),
         city=lead["city"] or lead["country"] or "your area").replace("  ", " ")
 
@@ -244,6 +252,8 @@ OLD_FIRST = re.compile(r"Came across .+?\. (.*?) We make project/property videos
 def first_message(lead):
     """The first message. The lead's own Message when it has one (rows saved before 4 Dec carry the old, longer
     scraped wording: those are rebuilt with FIRST, keeping their personal observation line)."""
+    if lead["source"] in USE_TEMPLATE_FIRST:
+        return render(FIRST[lead["source"]], lead)
     msg = (lead["message"] or "").strip()
     if lead["source"] == "Scraped" and msg:
         old = re.compile(r"Came across " + re.escape(lead["business"] or "") +

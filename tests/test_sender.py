@@ -141,16 +141,13 @@ def test_reply_only_counts_after_our_first_message():
     assert ws.new_incoming([("in", "Interested")], snips, known) == ["Interested"]
 
 
-def test_old_first_message_is_rebuilt_short_with_question():
-    old = ("Hi Sara, Azeem here from Monetize Studio. Came across Arc Co. Ltd. Your marble kitchen in JBR looks "
-           "great. We make project/property videos and run Meta ads for interior design businesses. Would you like "
-           "an audit of how you could win more enquiries online? Just reply yes. (Not for you? Reply stop and I "
-           "won't message again.)")
-    msg = ws.first_message(lead(business="Arc Co. Ltd", first_name="Sara", message=old))
-    assert msg.startswith("Hi Sara, Azeem here") and "Your marble kitchen in JBR looks great." in msg
-    assert msg.endswith("?") and "reply yes" not in msg.lower()
-    assert ws.first_message(lead(message="New style text?")) == "New style text?"
-    assert ws.first_message(lead(message="")) == ""                       # scraped rows need their own text
+def test_first_message_is_the_ideas_offer_azeem_picked():
+    for src in ("Scraped", "Excel", "Referral"):
+        msg = ws.first_message(lead(source=src, first_name="Saleem", business="Ahmed Traders", message="old text?"))
+        assert msg == ("Hi Saleem, Azeem here from Monetize Studio. I can put together 3 short Instagram video "
+                       "ideas for Ahmed Traders that could bring in more enquiries this month. Want me to send "
+                       'them here? Just reply "yes".')
+    assert ws.first_message(lead(source="LinkedIn", message="Personal one?")) == "Personal one?"
     li = ws.first_message(lead(source="LinkedIn", message="", first_name="Sam", business="Sam Homes"))
     assert li.startswith("Hi Sam") and "LinkedIn" in li and "Sam Homes" in li
 
@@ -317,7 +314,7 @@ def test_unconfirmed_send_that_did_go_out_counts_as_sent(monkeypatch, tmp_path):
 def test_message_already_in_chat_is_not_sent_again(monkeypatch, tmp_path):
     _quiet(monkeypatch, tmp_path)
     monkeypatch.setattr(ws, "update", lambda *a: None)
-    l = lead(source="Excel", region="pk", phone="923001234567", message="Hi Rizwan,   this is   Azeem?")
+    l = lead(source="LinkedIn", region="pk", phone="923001234567", message="Hi Rizwan,   this is   Azeem?")
     wa = FakeWA()
     wa.chat.append(("out", "Hi Rizwan, this is Azeem?\n11:49 ✓✓"))
     ws.do_job(wa, ("new", l), {})
@@ -345,3 +342,9 @@ def test_next_followup_date_in_notion_can_hold_a_followup():
     l = lead(status="Contacted", touches=1, contacted="2026-12-21", next="2026-12-26")
     assert ws.followup_due(l, dt.date(2026, 12, 24)) == 0
     assert ws.followup_due(l, dt.date(2026, 12, 26)) == 1
+
+
+def test_business_that_is_just_the_persons_name_reads_naturally():
+    assert ws.company_name(lead(first_name="Saleem", business="Saleem Ahmed")) == "your business"
+    assert ws.company_name(lead(first_name="Ali", business="Ali Foods")) == "Ali Foods"
+    assert ws.company_name(lead(first_name="Zeeshan", business="Makhani Estate")) == "Makhani Estate"
