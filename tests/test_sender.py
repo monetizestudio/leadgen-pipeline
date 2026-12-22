@@ -339,3 +339,9 @@ def test_every_job_kind_runs_end_to_end_once(monkeypatch, tmp_path):
         assert ws.do_job(wa, job, state) is True and wa.sends == 1, job[0]
         assert ws.do_job(FakeWA(), job, state) is False                  # same job again: never re-sent
     assert sum(state["sent_day"].values()) == 4 and not state.get("fails")
+
+
+def test_next_followup_date_in_notion_can_hold_a_followup():
+    l = lead(status="Contacted", touches=1, contacted="2026-12-21", next="2026-12-26")
+    assert ws.followup_due(l, dt.date(2026, 12, 24)) == 0
+    assert ws.followup_due(l, dt.date(2026, 12, 26)) == 1
