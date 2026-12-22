@@ -455,6 +455,8 @@ def followup_due(lead, today):
         return 0
     if lead["last_touch"] == today.isoformat():
         return 0                                                    # one message per lead per day at most
+    if lead["next"] and lead["next"] > today.isoformat():
+        return 0                                                    # "Next follow-up" moved later in Notion
     return n if days_since(lead["contacted"], today) >= FOLLOWUP_AFTER[n] else 0
 
 
