@@ -80,7 +80,7 @@ CONTROL_DB = "43e3ff41f39f81799133eccfa6bb9074"   # Notion "WhatsApp Sender Cont
 CONTROL_EVERY_SEC = 120        # read Switch / New per day this often
 STATUS_EVERY_SEC = 300         # write the Heartbeat + live numbers this often
 LOCK_PORT = 47652              # only one copy runs: the first one holds this local port
-VERSION = "2026-12-22 control panel"
+VERSION = "2026-12-22 no-double-send fix"
 REGION_OF_PREFIX = [("971", "uae"), ("44", "uk"), ("61", "australia"), ("92", "pk"), ("1", "na")]
 REGION_OF_COUNTRY = {"UAE": "uae", "UK": "uk", "US": "na", "Canada": "na", "Australia": "australia",
                      "Pakistan": "pk"}
@@ -534,7 +534,7 @@ def next_job(leads, state, now=None):
        >  ('new', lead) for everyone else (regional batches, Excel then Referral then best-scored scraped).
     Messages only go out Mon-Sat in the recipient's hours, and never past today's daily maximum."""
     now = now or dt.datetime.now(dt.timezone.utc)
-    skip = set(state.get("skip", []))
+    skip = set(state.get("skip", [])) | {k for k, t in state.get("hold", {}).items() if t > now.timestamp()}
     home_day = now.astimezone(HOME_TZ).date()
     capped = sent_today(state, now) >= DAILY_MAX_FACTOR * ramp_today(state, home_day)
     paused = (state.get("paused") or state.get("panel_paused")
@@ -659,6 +659,17 @@ class WhatsApp:
             except Exception:
                 continue
         return out
+
+    def wait_loaded(self, timeout=8):
+        """Give the chat history a moment to appear, so the 'already sent?' check sees it."""
+        last, steady = -1, 0
+        for _ in range(timeout * 2):
+            n = self.page.locator(self.ROWS).count()
+            steady = steady + 1 if n == last else 0
+            if steady >= 3 and n > 0:                      # an empty chat waits the full time, to be sure
+                return
+            last = n
+            time.sleep(0.5)
 
     def send_open(self, text):
         """Send `text` in the open chat. The link usually pre-types it; if not, it is typed here. True once WhatsApp
@@ -818,10 +829,43 @@ def remember_sent(state, lead, text):
     state.setdefault("sent", {}).setdefault(lead["id"], []).append(snippet(text))
     state["sent"][lead["id"]] = state["sent"][lead["id"]][-6:]
     day = dt.datetime.now(HOME_TZ).date().isoformat()
-    state.setdefault("sent_day", {})[day] = state["sent_day"].get(day, 0) + 1
-    for old in [k for k in state["sent_day"] if k < (dt.date.fromisoformat(day) - dt.timedelta(days=14)).isoformat()]:
-        state["sent_day"].pop(old)
+    per_day = state.setdefault("sent_day", {})      # (22 Dec bug: this line raised KeyError on the very first send,
+    per_day[day] = per_day.get(day, 0) + 1          #  so a delivered message was counted as failed and re-sent)
+    for old in [k for k in per_day if k < (dt.date.fromisoformat(day) - dt.timedelta(days=14)).isoformat()]:
+        per_day.pop(old)
     state["fail_run"] = 0
+
+
+# ---------------------------------------------------------------- never the same message twice
+def job_key(job, now=None):
+    """What this message is, e.g. 'new', 'followup:2', 'offer:2027-01'. One delivery per key per lead, ever."""
+    kind = job[0]
+    if kind == "followup":
+        return f"followup:{job[2]}"
+    if kind == "offer":
+        return "offer:" + local_today(job[1]["region"], now).strftime("%Y-%m")
+    return kind
+
+
+def delivered(state, lead_id, key):
+    return key in state.get("delivered", {}).get(lead_id, {})
+
+
+def mark_delivered(state, lead, key):
+    """Written to disk the moment WhatsApp shows the message as sent, before any Notion update, so a crash or
+    error afterwards can never cause a second send."""
+    state.setdefault("delivered", {}).setdefault(lead["id"], {})[key] = time.time()
+    save_state(state)
+
+
+def norm(text):
+    return re.sub(r"\s+", " ", text or "").strip().lower()
+
+
+def text_in_chat(wa, text):
+    """True if this exact message (first 60 characters) is already one of our sent messages in the open chat."""
+    needle = norm(text)[:60]
+    return any(way == "out" and needle in norm(t) for way, t in wa.messages())
 
 
 def do_job(wa, job, state):
@@ -844,6 +888,11 @@ def do_job(wa, job, state):
     if not text or re.search(r"\{\w+\}", text):
         fail(lead, state, "message text missing or has a {placeholder}")
         return False
+    key = job_key(job)
+    if delivered(state, lead["id"], key):                 # sent before, but Notion wasn't updated: only update
+        log(f"already delivered ({key}), only updating Notion: {lead['business']}")
+        record_sent(state, job, lead, today, text, resent=False)
+        return False
     res = wa.open_chat(lead["phone"], text)
     if res == "invalid":
         update(lead["id"], {"Status": sel("Bounced"), "Last touch": d(dt.datetime.now(HOME_TZ).date()), "Reply": txt("Not on WhatsApp"), "Next follow-up": d(None)})
@@ -861,14 +910,30 @@ def do_job(wa, job, state):
             handle_reply(lead, incoming[-3:], state)       # they already wrote to the business number: Azeem's
             return False
         state.setdefault("known_in", {})[lead["id"]] = [snippet(t) for t in incoming[-20:]]
-    already = any(way == "out" and snippet(text)[:40] in snippet(t) for way, t in wa.messages())
-    if already:
+    wa.wait_loaded()
+    if text_in_chat(wa, text):
         log(f"already in the chat (an earlier try did send): {lead['business']}")
-    elif not wa.send_open(text):
-        debug_row(wa, state, lead)
-        fail(lead, state, "message did not send")
-        return False
-    remember_sent(state, lead, text)
+    else:
+        ok = wa.send_open(text)
+        if not ok:                                         # WhatsApp may have sent it anyway: look before failing
+            time.sleep(4)
+            ok = text_in_chat(wa, text)
+        if not ok:
+            debug_row(wa, state, lead)
+            fail(lead, state, "message did not send")
+            return False
+    mark_delivered(state, lead, key)
+    try:
+        remember_sent(state, lead, text)
+    except Exception as e:                                 # counting must never turn a sent message into a failure
+        log(f"counting error after send (message WAS sent): {e}")
+    record_sent(state, job, lead, today, text)
+    return True
+
+
+def record_sent(state, job, lead, today, text, resent=True):
+    """Notion + counters after a delivered message. If this raises, the message still counts as sent (see main)."""
+    kind = job[0]
     if kind == "new":
         update(lead["id"], {"Status": sel("Contacted"), "Touches": {"number": 1}, "Date contacted": d(today),
                             "Last touch": d(today), "Outreach day": d(today),
@@ -890,12 +955,13 @@ def do_job(wa, job, state):
         nxt = start + dt.timedelta(days=FOLLOWUP_AFTER.get(n + 1, DEAD_AFTER_DAYS))   # next FU, or the Dead day
         update(lead["id"], {"Touches": {"number": n + 1}, "Last touch": d(today), "Next follow-up": d(nxt)})
         bump(state, "followups", lead)
+    if not resent:
+        return
     log(f"SENT {kind}{' ' + str(job[2]) if kind == 'followup' else ''}: {lead['business']} (+{lead['phone']}, "
         f"{lead['source']}, {lead['region']})")
-    label = {"new": "first message", "offer": "monthly offer"}.get(kind, f"follow-up {job[2]}")
+    label = {"new": "first message", "offer": "monthly offer"}.get(kind) or f"follow-up {job[2]}"
     state["last_sent"] = f"{dt.datetime.now(HOME_TZ):%d %b %H:%M} {label} to {lead['business']} (+{lead['phone']})"
     state["last_sent_at"] = time.time()
-    return True
 
 
 def sweep_replies(wa, leads, state, until):
@@ -1089,8 +1155,14 @@ def main():
                 except Exception as e:
                     log(f"error on {job[1]['business']}: {e}")
                     traceback.print_exc()
-                    fail(job[1], state, str(e)[:120])
-                    sent = False
+                    if delivered(state, job[1]["id"], job_key(job)):   # message went out: never a failure,
+                        state.setdefault("hold", {})[job[1]["id"]] = time.time() + 1800   # Notion retried later
+                        state["last_error"] = (f"{dt.datetime.now(HOME_TZ):%d %b %H:%M} sent to "
+                                               f"{job[1]['business']}, Notion update failed: {str(e)[:120]}")
+                        sent = True
+                    else:
+                        fail(job[1], state, str(e)[:120])
+                        sent = False
                 leads = [l for l in leads if l["id"] != job[1]["id"]]   # its Notion row changed: re-read later
                 fetched = min(fetched, time.time() - 540)               # re-read Notion within a minute
                 save_state(state)
