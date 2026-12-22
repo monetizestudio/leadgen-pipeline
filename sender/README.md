@@ -91,3 +91,17 @@ continues where it stopped. Check it on the control panel; pause it there.
 Settings are at the top of `wa_sender.py` (RAMP, BATCH_STARTS, SEND_HOURS, FOLLOWUP_AFTER, DEAD_AFTER_DAYS,
 REGION_WEIGHT, the wording in FIRST and FOLLOWUP). The monthly past-client offer is in `offers.json`. Change them on
 GitHub, not on the laptop: the laptop copy is replaced at the next update.
+
+## Conversations: follow-up only, never answers (22 Dec 2026)
+Azeem handles every reply. For leads talking to him (Status Replied / Interested / Azeem handling) the sender
+opens the chat about once a day:
+- the lead wrote last: no follow-up; Azeem gets one reminder ping after 24 h without an answer;
+- the lead writes again: loud ping;
+- Azeem wrote last and the lead has been quiet 3 days: the chat is copied to Notion "Chats to read (temporary)".
+  A Claude scheduled task reads it once a day (rules: `sender/chat_reader.md`) and decides Nudge / No follow-up /
+  Ask Azeem. The sender sends the nudge (max 2 per lead, only if nobody wrote since, 10 AM-10 PM their time,
+  never money/offers/links), pings Azeem for "Ask Azeem", and deletes the copy.
+
+## Test mode (sender/test.json)
+`only: true` = nobody but the listed phones is messaged. `day_minutes: n` = for listed phones a "day" is n
+minutes (follow-ups after 2n / 5n / 10n minutes, Dead after 14n, quiet-chat check after 3n).
