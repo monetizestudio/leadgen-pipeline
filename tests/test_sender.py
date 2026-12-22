@@ -40,13 +40,11 @@ def test_pakistani_local_number_is_fixed():
     assert l["phone"] == "923099222667" and l["region"] == "pk" and l["source"] == "Scraped"
 
 
-def test_two_batches_a_day_in_recipient_time():
-    # Monday 21 Dec 2026. 06:00 UTC = 10:00 Dubai: before batch 1
+def test_one_sending_window_a_day_in_recipient_time():
+    # Monday 21 Dec 2026. 06:00 UTC = 10:00 Dubai: not yet
     assert ws.batch_open("uae", dt.datetime(2026, 12, 21, 6, 0, tzinfo=UTC)) == 0
     assert ws.batch_open("uae", dt.datetime(2026, 12, 21, 6, 30, tzinfo=UTC)) == 1     # 10:30 Dubai
-    assert ws.batch_open("uae", dt.datetime(2026, 12, 21, 9, 30, tzinfo=UTC)) == 1     # 13:30 Dubai: break
-    assert ws.batch_open("uae", dt.datetime(2026, 12, 21, 11, 30, tzinfo=UTC)) == 2    # 15:30 Dubai
-    assert ws.batch_open("uae", dt.datetime(2026, 12, 21, 17, 59, tzinfo=UTC)) == 2    # 21:59 Dubai: still open
+    assert ws.batch_open("uae", dt.datetime(2026, 12, 21, 17, 59, tzinfo=UTC)) == 1    # 21:59 Dubai: still open
     assert ws.batch_open("uae", dt.datetime(2026, 12, 21, 18, 0, tzinfo=UTC)) == 0     # 22:00 Dubai: closed
     assert ws.batch_open("uae", dt.datetime(2026, 12, 20, 7, 0, tzinfo=UTC)) == 0      # Sunday
 
@@ -67,18 +65,24 @@ def test_day_plan_shares_the_ramp_between_regions_with_leads():
     assert sum(plan.values()) == 20 and plan["na"] == 2 and plan["uae"] + plan["uk"] == 18
 
 
-def test_new_leads_batch_1_gets_half_then_rest():
+def test_whole_day_target_from_1030_until_done():
     leads = [lead(id=f"u{i}", score=i % 10) for i in range(40)]
-    b1 = dt.datetime(2026, 12, 21, 6, 40, tzinfo=UTC)           # 10:40 Dubai, batch 1
+    t = dt.datetime(2026, 12, 21, 6, 40, tzinfo=UTC)            # 10:40 Dubai
     st = {}
-    job = ws.next_job(leads, st, b1)
+    job = ws.next_job(leads, st, t)
     assert job[0] == "new" and job[1]["score"] == 9
-    assert ws.new_allowed("uae", leads, st, b1) == 10          # 20 today, only region -> 10 in batch 1
-    st["new"] = {"2026-12-21": {"uae": 10}}
-    assert ws.next_job(leads, st, b1) is None                  # batch 1 done: wait for the break to end
-    assert ws.next_job(leads, st, b1.replace(hour=11, minute=40))[0] == "new"  # 15:40 Dubai, batch 2
-    st["new"]["2026-12-21"]["uae"] = 20
-    assert ws.next_job(leads, st, b1.replace(hour=11, minute=40)) is None
+    assert ws.new_allowed("uae", leads, st, t) == 20           # 20 today, only region, no rounds
+    st["new"] = {"2026-12-21": {"uae": 20}}
+    assert ws.next_job(leads, st, t) is None                   # target done for the day
+
+
+def test_auto_greetings_and_away_messages_are_not_replies():
+    for t in ("Thank you for contacting ABC Interiors! How can we help you today?",
+              "We are closed on Mondays. We will get back to you whenever possible.",
+              "Hi, we're not available right now, our team will reply soon."):
+        assert ws.is_auto_reply([t]), t
+    assert not ws.is_auto_reply(["Yes please send the ideas"])
+    assert not ws.is_auto_reply(["We are closed on Mondays.", "But yes, send them!"])
 
 
 def test_excel_and_referral_go_before_scraped_and_linkedin_is_not_capped():
