@@ -250,3 +250,92 @@ def test_windows_helper_files_exist_with_crlf():
         data = (folder / name).read_bytes()
         assert b"\r\n" in data and b"\n" not in data.replace(b"\r\n", b""), name
     assert "sender_loop.bat" in (folder / "run_hidden.vbs").read_text()
+
+
+class FakeWA:
+    """Stands in for WhatsApp Web: records every message really sent."""
+    def __init__(self, confirm=True):
+        self.chat, self.sends, self.confirm = [], 0, confirm
+
+    def open_chat(self, phone, text=""):
+        return "ok"
+
+    def messages(self):
+        return list(self.chat)
+
+    def wait_loaded(self):
+        pass
+
+    def send_open(self, text):
+        self.sends += 1
+        self.chat.append(("out", text + "\n11:49"))
+        return self.confirm
+
+
+def _quiet(monkeypatch, tmp_path):
+    monkeypatch.setattr(ws, "STATE_FILE", tmp_path / "state.json")
+    monkeypatch.setattr(ws, "time", type("T", (), {"time": staticmethod(lambda: 1e9),
+                                                    "sleep": staticmethod(lambda s: None)}))
+    monkeypatch.setattr(ws, "ping", lambda *a, **k: None)
+    monkeypatch.setattr(ws, "debug_row", lambda *a, **k: None)
+
+
+def test_first_send_on_fresh_state_is_not_a_failure(monkeypatch, tmp_path):
+    """22 Dec bug: remember_sent raised KeyError 'sent_day' on a fresh state -> sent message retried."""
+    state = {}
+    ws.remember_sent(state, lead(), "Hi there?")
+    assert sum(state["sent_day"].values()) == 1
+
+
+def test_never_sends_twice_even_if_notion_fails_after_sending(monkeypatch, tmp_path):
+    _quiet(monkeypatch, tmp_path)
+    wa, state, calls = FakeWA(), {}, []
+
+    def flaky_update(lead_id, props):
+        calls.append(props)
+        if len(calls) == 1:
+            raise RuntimeError("Notion down")
+    monkeypatch.setattr(ws, "update", flaky_update)
+    job = ("new", lead(source="Excel", region="pk", phone="923001234567"))
+    try:
+        ws.do_job(wa, job, state)
+    except RuntimeError:
+        pass
+    assert wa.sends == 1 and ws.delivered(state, "p1", "new")
+    assert ws.do_job(wa, job, state) is False          # retry: only Notion, no second WhatsApp message
+    assert wa.sends == 1 and calls[-1]["Status"]["select"]["name"] == "Contacted"
+
+
+def test_unconfirmed_send_that_did_go_out_counts_as_sent(monkeypatch, tmp_path):
+    _quiet(monkeypatch, tmp_path)
+    monkeypatch.setattr(ws, "update", lambda *a: None)
+    wa, state = FakeWA(confirm=False), {}
+    assert ws.do_job(wa, ("new", lead(source="Excel", region="pk", phone="923001234567")), state) is True
+    assert wa.sends == 1 and not state.get("fails")
+
+
+def test_message_already_in_chat_is_not_sent_again(monkeypatch, tmp_path):
+    _quiet(monkeypatch, tmp_path)
+    monkeypatch.setattr(ws, "update", lambda *a: None)
+    l = lead(source="Excel", region="pk", phone="923001234567", message="Hi Rizwan,   this is   Azeem?")
+    wa = FakeWA()
+    wa.chat.append(("out", "Hi Rizwan, this is Azeem?\n11:49 ✓✓"))
+    ws.do_job(wa, ("new", l), {})
+    assert wa.sends == 0
+
+
+def test_every_job_kind_runs_end_to_end_once(monkeypatch, tmp_path):
+    _quiet(monkeypatch, tmp_path)
+    monkeypatch.setattr(ws, "update", lambda *a: None)
+    monkeypatch.setattr(ws, "check_reply", lambda *a: False)
+    monkeypatch.setattr(ws, "offer_text", lambda *a: "Hi, this month's offer?")
+    state = {}
+    jobs = [("new", lead(id="a")),
+            ("followup", lead(id="b", status="Contacted", touches=1, contacted="2026-12-19"), 1),
+            ("followup", lead(id="c", status="Contacted", touches=3, contacted="2026-12-10"), 3),
+            ("offer", lead(id="d", status="Past client", source="Past client"))]
+    for job in jobs:
+        wa = FakeWA()
+        assert ws.do_job(wa, job, state) is True and wa.sends == 1, job[0]
+        assert ws.do_job(FakeWA(), job, state) is False                  # same job again: never re-sent
+    assert sum(state["sent_day"].values()) == 4 and not state.get("fails")
