@@ -52,7 +52,9 @@ HERE = Path(__file__).resolve().parent
 # ---------------------------------------------------------------- settings (edit freely)
 GAP_SEC = (90, 120)            # wait between two SENT messages: 1 min 30 s + random 0-30 s. Never lower.
 RAMP = [20, 35, 50]            # new first messages a day: week 1, week 2, week 3 onwards (all regions together)
-BATCH_STARTS = [(10, 30), (15, 30)]   # recipient's local time each batch may start (half the day's share each)
+BATCH_STARTS = [(10, 30)]      # recipient's local time new messages may start. Azeem 22 Dec: no fixed rounds, just
+                               # send 90-120 s apart until the day's target is done (add a second start time here
+                               # to split the day into rounds again: the share is divided evenly between them)
 SEND_HOURS = (10, 22)          # recipient's local time for follow-ups / LinkedIn / offers: 10:00 until 21:59
 LAST_SEND_HOUR = 22            # nothing goes out at or after 22:00 their time (Azeem 22 Dec: spread over the
                                # day until ~10:30 PM, but finish the target; a missed batch catches up before)
@@ -133,7 +135,13 @@ AUTO_REPLY_WORDS = ("thank you for contacting", "thanks for contacting", "thank 
                     "thanks for reaching", "thank you for your message", "thanks for your message",
                     "we will get back", "we'll get back", "will respond", "will reply", "currently unavailable",
                     "out of office", "away at the moment", "business hours", "working hours", "auto-reply",
-                    "automatic reply", "how can we help you today", "how may we help you", "welcome to")
+                    "automatic reply", "how can we help you today", "how may we help you", "welcome to",
+                    # away / closed messages (Azeem 22 Dec: "we are closed on Mondays", "we're not here right now")
+                    "we are closed", "we're closed", "currently closed", "closed today", "closed on ",
+                    "we are not available", "we're not available", "not available at the moment",
+                    "not available right now", "we are away", "we're away", "away right now", "out of the office",
+                    "on holiday", "on vacation", "public holiday", "outside our", "after hours", "we will be back",
+                    "we'll be back", "we will contact you", "we'll contact you", "we will respond", "our team will")
 MOVED_WORDS = ("no longer", "not working", "don't work", "dont work", "left the company", "moved to",
                "not with", "not at ", "wrong number", "not the right person")
 
@@ -525,7 +533,7 @@ def new_allowed(region, leads, state, now):
         return 0
     day = local_today(region, now)
     share = day_plan(leads, state, day).get(region, 0)
-    upto = math.ceil(share / 2) if opened == 1 else share
+    upto = math.ceil(share * opened / len(BATCH_STARTS))
     return max(0, upto - state.get("new", {}).get(day.isoformat(), {}).get(region, 0))
 
 
