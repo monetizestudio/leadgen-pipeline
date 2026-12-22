@@ -1,0 +1,31 @@
+name: Daily WhatsApp report
+
+# 22 Dec 2026 (Azeem): one phone ping every morning with yesterday's numbers by region: leads the finder
+# checked/found with WhatsApp, first messages and follow-ups sent, dead numbers, replies, queue left.
+# 9:30 AM Karachi, after every region's send day has ended. No Claude. Logic: pipeline/daily_report.py.
+
+on:
+  schedule:
+    - cron: "30 4 * * *"
+  workflow_dispatch:
+    inputs:
+      day:
+        description: "YYYY-MM-DD (blank = yesterday)"
+        required: false
+        default: ""
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+      NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m pipeline.daily_report --day "${{ github.event.inputs.day || '' }}"

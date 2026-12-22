@@ -52,9 +52,10 @@ HERE = Path(__file__).resolve().parent
 # ---------------------------------------------------------------- settings (edit freely)
 GAP_SEC = (90, 120)            # wait between two SENT messages: 1 min 30 s + random 0-30 s. Never lower.
 RAMP = [20, 35, 50]            # new first messages a day: week 1, week 2, week 3 onwards (all regions together)
-BATCH_STARTS = [(10, 30), (13, 30)]   # recipient's local time each batch may start (half the day's share each)
-SEND_HOURS = (10, 18)          # recipient's local time for follow-ups / LinkedIn / offers: 10:00 until 17:59
-LAST_SEND_HOUR = 18            # nothing goes out at or after 18:00 their time (a missed batch catches up before)
+BATCH_STARTS = [(10, 30), (15, 30)]   # recipient's local time each batch may start (half the day's share each)
+SEND_HOURS = (10, 22)          # recipient's local time for follow-ups / LinkedIn / offers: 10:00 until 21:59
+LAST_SEND_HOUR = 22            # nothing goes out at or after 22:00 their time (Azeem 22 Dec: spread over the
+                               # day until ~10:30 PM, but finish the target; a missed batch catches up before)
 SEND_WEEKDAYS = {0, 1, 2, 3, 4, 5}    # Monday-Saturday, recipient's local day. Never Sunday.
 FOLLOWUP_AFTER = {1: 2, 2: 5, 3: 10}  # follow-up n goes this many days after the first message
 DEAD_AFTER_DAYS = 14           # no reply this many days after the first message (and all 3 follow-ups sent) -> Dead
@@ -292,6 +293,17 @@ def new_incoming(msgs, sent_snips, known_in=()):
         return [t for way, t in msgs[start + 1:] if way == "in"]
     known = set(known_in)
     return [t for way, t in msgs if way == "in" and snippet(t) not in known]
+
+
+def manual_out(msgs, sent_snips):
+    """True when the chat has a message from the business number, after our first one, that the sender didn't
+    write: Azeem is talking to them himself, so automatic messages must stop."""
+    snips = [s[:30] for s in sent_snips if s]
+    if not snips:
+        return False
+    ours = lambda t: any(snippet(t).startswith(s) or s in snippet(t) for s in snips)  # noqa: E731
+    start = next((i for i, (way, t) in enumerate(msgs) if way == "out" and ours(t)), None)
+    return start is not None and any(way == "out" and not ours(t) for way, t in msgs[start + 1:])
 
 
 def load_state():
@@ -749,10 +761,16 @@ def check_reply(wa, lead, state):
     state.setdefault("checked", {})[lead["id"]] = time.time()
     if res != "ok":
         return False
-    texts = new_incoming(wa.messages(), state.get("sent", {}).get(lead["id"], []),
-                         state.get("known_in", {}).get(lead["id"], []))
+    msgs = wa.messages()
+    sent = state.get("sent", {}).get(lead["id"], [])
+    texts = new_incoming(msgs, sent, state.get("known_in", {}).get(lead["id"], []))
     if texts and not is_auto_reply(texts):
         handle_reply(lead, texts, state)
+        return True
+    if manual_out(msgs, sent):
+        update(lead["id"], {"Status": sel("Azeem handling"), "Next follow-up": d(None),
+                            "Reply": txt("Azeem wrote to them himself, so automatic messages stopped.")})
+        log(f"AZEEM IS CHATTING with {lead['business']}: automatic messages stopped.")
         return True
     return False
 
@@ -763,10 +781,12 @@ def fail(lead, state, why):
     state["fail_run"] = state.get("fail_run", 0) + 1
     bump(state, "failed")
     state["last_error"] = f"{dt.datetime.now(HOME_TZ):%d %b %H:%M} {lead['business']}: {why}"
-    log(f"FAILED {n}/2: {lead['business']} (+{lead['phone']}): {why}")
-    if n >= 2:
-        update(lead["id"], {"Status": sel("Bounced"), "Last touch": d(dt.datetime.now(HOME_TZ).date()), "Reply": txt(f"WhatsApp send failed twice: {why}"),
-                            "Next follow-up": d(None)})
+    log(f"FAILED (try {n}): {lead['business']} (+{lead['phone']}): {why}")
+    # A laptop/WhatsApp Web hiccup is not the lead's fault (Azeem 22 Dec): never mark them Bounced or Dead for
+    # it. Try them again in 2 hours (the chat is checked first, so a message that did go out is never re-sent).
+    # Numbers that are not on WhatsApp are handled in do_job (Bounced at once, not counted in the target).
+    state.setdefault("hold", {})[lead["id"]] = time.time() + 2 * 3600
+    if n >= 6:                                       # keeps failing: park it (no Notion change) for Claude to look at
         state.setdefault("skip", []).append(lead["id"])
     if state["fail_run"] >= FAIL_BRAKE:
         state["brake_until"] = time.time() + BRAKE_HOURS * 3600
