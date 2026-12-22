@@ -539,3 +539,39 @@ def test_nudges_wait_in_test_only_mode_and_off_hours(monkeypatch, tmp_path):
     (tmp_path / "test.json").write_text(json.dumps({"until": "2999-01-01T00:00:00+05:00", "only": True,
                                                      "phones": ["+923009999999"]}))
     assert ws.act_on_decisions(wa, {}, AFTERNOON_PK) is False and wa.sends == 0 and deleted == []
+
+
+# ---------------------------------------------------------------- light mode: WhatsApp closed when nothing is due
+def test_work_due_only_when_a_message_or_reply_check_is_due(monkeypatch):
+    monkeypatch.setattr(ws, "next_job", lambda leads, state, now=None: None)
+    c = lead(id="c", status="Contacted", touches=1, contacted="2026-12-21")
+    assert ws.work_due([c], {"checked": {"c": 1e9 - 3600}}, now=1e9) is False      # checked 1 h ago
+    assert ws.work_due([c], {"checked": {"c": 1e9 - 25 * 3600}}, now=1e9) is True  # due again
+    monkeypatch.setattr(ws, "next_job", lambda leads, state, now=None: ("new", c))
+    assert ws.work_due([c], {"checked": {"c": 1e9}}, now=1e9) is True
+
+
+def test_nap_keeps_browser_closed_until_work_is_due(monkeypatch, tmp_path):
+    _quiet(monkeypatch, tmp_path)
+    monkeypatch.setattr(ws, "STOP_FILE", tmp_path / "STOP")
+    monkeypatch.setattr(ws, "read_control", lambda st: None)
+    monkeypatch.setattr(ws, "write_status", lambda *a, **k: None)
+    monkeypatch.setattr(ws, "daily_results", lambda *a, **k: None)
+    monkeypatch.setattr(ws, "check_updates", lambda st: False)
+    rounds = []
+    monkeypatch.setattr(ws, "fetch_leads", lambda: rounds.append(1) or [])
+    monkeypatch.setattr(ws, "work_due", lambda leads, st: len(rounds) >= 3)
+    leads, why = ws.nap({}, [])
+    assert why == "work" and len(rounds) == 3
+    (tmp_path / "STOP").write_text("x")
+    assert ws.nap({}, [])[1] == "stop"
+
+
+def test_daily_results_once_per_day(monkeypatch, tmp_path):
+    _quiet(monkeypatch, tmp_path)
+    rows = []
+    monkeypatch.setattr(ws, "write_results_row", lambda st, day, q: rows.append(day))
+    state = {"summary_day": "2000-01-01"}
+    ws.daily_results(state, [])
+    ws.daily_results(state, [])
+    assert rows == ["2000-01-01"]

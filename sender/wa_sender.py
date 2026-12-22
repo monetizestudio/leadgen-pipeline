@@ -65,7 +65,13 @@ STALE_DAYS = 21                # a contacted lead this old that never got its fo
 DAILY_MAX_FACTOR = 4           # all messages a day (Karachi day) <= this x today's ramp (80 / 140 / 200)
 REGION_WEIGHT = {"uae": 1, "uk": 1, "na": 1, "australia": 1, "pk": 1.5, "other": 0.5}  # share of new messages
 SOURCE_ORDER = {"Excel": 0, "Referral": 1, "Scraped": 2}   # inside a region: Excel leads first, then referrals
-RECHECK_HOURS = 8              # open each contacted lead's chat for a reply at least this often
+RECHECK_HOURS = 24             # open each contacted lead's chat for a reply at least this often (every follow-up
+                               # still checks the chat right before sending, so a replier never gets one)
+NAP_CHECK_SEC = 600            # browser closed: look every 10 minutes whether work is due again
+LIGHT_ARGS = ["--disable-gpu", "--disable-extensions", "--disable-background-networking", "--mute-audio",
+              "--disable-features=Translate,MediaRouter", "--renderer-process-limit=2"]
+DESKTOP_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+              "Chrome/131.0.0.0 Safari/537.36")
 FAIL_BRAKE = 5                 # this many failed sends in a row -> pause BRAKE_HOURS and ping (ban protection)
 BRAKE_HOURS = 6
 UPDATE_EVERY_MIN = 30          # look for a newer version (and test.json / PAUSED) on GitHub this often
@@ -92,7 +98,7 @@ NUDGE_BLOCK = re.compile(r"(price|discount|offer|package|rs\.?\s?\d|pkr|\$|usd|a
 CONTROL_EVERY_SEC = 120        # read Switch / New per day this often
 STATUS_EVERY_SEC = 300         # write the Heartbeat + live numbers this often
 LOCK_PORT = 47652              # only one copy runs: the first one holds this local port
-VERSION = "2026-12-22 chat reader (follow-up only)"
+VERSION = "2026-12-22 light mode (closes WhatsApp when idle)"
 REGION_OF_PREFIX = [("971", "uae"), ("44", "uk"), ("61", "australia"), ("92", "pk"), ("1", "na")]
 REGION_OF_COUNTRY = {"UAE": "uae", "UK": "uk", "US": "na", "Canada": "na", "Australia": "australia",
                      "Pakistan": "pk"}
@@ -662,11 +668,18 @@ def next_job(leads, state, now=None):
 class WhatsApp:
     URL = "https://web.whatsapp.com"
 
-    def __init__(self):
+    def __init__(self, headless=True):
+        """Light mode (22 Dec, Azeem's laptop lagged while the sender was open): no window, no pictures/videos/fonts
+        downloaded, fewer Chrome processes. A window opens only when the QR code must be scanned."""
         from playwright.sync_api import sync_playwright
+        self.headless = headless
         self.pw = sync_playwright().start()
         self.ctx = self.pw.chromium.launch_persistent_context(
-            str(HERE / "wa_profile"), headless=False, viewport={"width": 1200, "height": 850})
+            str(HERE / "wa_profile"), headless=headless, viewport={"width": 1000, "height": 750},
+            args=LIGHT_ARGS, user_agent=DESKTOP_UA if headless else None)
+        if headless:
+            self.ctx.route("**/*", lambda route: route.abort()
+                           if route.request.resource_type in ("image", "media", "font") else route.continue_())
         self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
 
     def close(self):
@@ -696,6 +709,12 @@ class WhatsApp:
         self.goto(self.URL)
         if self.logged_in(90):
             return
+        if self.headless:                                    # the QR code needs a visible window: reopen with one
+            self.close()
+            self.__init__(headless=False)
+            self.goto(self.URL)
+            if self.logged_in(30):
+                return
         log("Not logged in: scan the QR code in the WhatsApp window with the business phone.")
         ping("ACTION: Scan the WhatsApp QR code", "The lead sender on your laptop is logged out of WhatsApp Web. "
              "Open the sender window and scan the QR code with the business phone (0309 9222667).", loud=True)
@@ -1361,6 +1380,68 @@ def restart():
     sys.exit(RESTART_CODE)
 
 
+def daily_results(state, leads):
+    """Results row + ping for the finished Karachi day, once, just after midnight."""
+    today = dt.datetime.now(HOME_TZ).date()
+    last = state.setdefault("summary_day", today.isoformat())
+    if last == today.isoformat():
+        return
+    state["summary_day"] = today.isoformat()
+    day = last
+    if day in state.get("reported", []):
+        return
+    queued = queue_report(leads)
+    note = results_notes(state.get("stats", {}).get(day, {}), queued)
+    try:
+        write_results_row(state, day, queued)
+    except Exception as e:
+        log(f"results row for {day} failed: {e}")
+    ping(f"📱 WhatsApp sender, {dt.date.fromisoformat(day):%d %b}", note, loud=queued == "EMPTY")
+    save_state(state)
+
+
+def work_due(leads, state, now=None):
+    """True while there is something for the browser to do: a message due now, or a chat due for a reply check."""
+    now = now or time.time()
+    if next_job(leads, state):
+        return True
+    checked = state.get("checked", {})
+    for l in leads:
+        if l["status"] == "Contacted" and now - checked.get(l["id"], 0) >= RECHECK_HOURS * 3600:
+            return True
+        if l["status"] in TALKING and now - checked.get(l["id"], 0) >= WATCH_HOURS * 3600:
+            return True
+    return False
+
+
+def nap(state, leads):
+    """Browser closed (Chrome uses no memory now). Wake when work is due, Notion says so, or a new version is out.
+    Returns (leads, reason): reason is 'work', 'stop' or 'update'."""
+    log("Nothing due: WhatsApp closed until the next job.")
+    write_status(state, leads, "Sleeping (browser closed)")
+    last_check = time.time()
+    while True:
+        for _ in range(NAP_CHECK_SEC):
+            if STOP_FILE.exists():
+                return leads, "stop"
+            time.sleep(1)
+        read_control(state)
+        if time.time() - last_check > UPDATE_EVERY_MIN * 60:
+            last_check = time.time()
+            if check_updates(state):
+                return leads, "update"
+        try:
+            leads = fetch_leads()
+        except Exception as e:
+            log(f"Notion read failed while sleeping: {e}")
+            continue
+        write_status(state, leads, "Sleeping (browser closed)")
+        daily_results(state, leads)
+        if work_due(leads, state):
+            return leads, "work"
+        save_state(state)
+
+
 def main():
     global ENV
     ENV = load_env()
@@ -1416,6 +1497,20 @@ def main():
                 except Exception as e:
                     log(f"decisions check failed: {e}")
             job = next_job(leads, state)
+            if not job and leads and not work_due(leads, state):
+                save_state(state)
+                wa.close()
+                leads, why = nap(state, leads)
+                if why == "stop":
+                    stopped = True
+                    break
+                if why == "update":
+                    new_version = True
+                    break
+                wa = WhatsApp()
+                wa.ensure_login()
+                fetched = time.time()
+                continue
             if not job:
                 sweep_replies(wa, leads, state, time.time() + CONTROL_EVERY_SEC)
             else:
@@ -1438,19 +1533,7 @@ def main():
                 if sent:
                     sweep_replies(wa, leads, state, time.time() + gap_seconds())
             save_state(state)
-            now = dt.datetime.now(HOME_TZ)
-            if now.date() != summary_day:                # daily results just after midnight Karachi time
-                day = summary_day.isoformat()
-                summary_day = now.date()
-                if day not in state.get("reported", []):
-                    queued = queue_report(leads)
-                    note = results_notes(state.get("stats", {}).get(day, {}), queued)
-                    try:
-                        write_results_row(state, day, queued)
-                    except Exception as e:
-                        log(f"results row for {day} failed: {e}")
-                    ping(f"📱 WhatsApp sender, {dt.date.fromisoformat(day):%d %b}", note, loud=queued == "EMPTY")
-                    save_state(state)
+            daily_results(state, leads)
     except KeyboardInterrupt:
         stopped = True
     except Exception as e:
