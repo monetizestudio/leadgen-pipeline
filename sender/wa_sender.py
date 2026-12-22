@@ -80,10 +80,19 @@ HELPER_FILES = ["run_hidden.vbs", "stop_sender.bat", "install_autostart.bat", "r
 HELPER_IF_MISSING = ["sender_loop.bat"]
 RESET_TOKEN = "2026-12-22-fix3"   # changing this clears the self-pause, failure counts and skip list once
 CONTROL_DB = "43e3ff41f39f81799133eccfa6bb9074"   # Notion "WhatsApp Sender Control" > "Sender switch + live status"
+CHATS_DB = "43e3ff41f39f81b5aad3ebedec021391"     # Notion "Chats to read (temporary)" under WhatsApp Sender Control
+TALKING = ("Replied", "Interested", "Azeem handling")   # leads in a conversation with Azeem
+WATCH_HOURS = 20               # open each talking lead's chat about once a day
+NUDGE_QUIET_DAYS = 3           # Azeem wrote last and they've been quiet this long -> Claude decides on a nudge
+MAX_NUDGES = 2                 # nudges per lead, ever
+WAITING_PING_HOURS = 24        # lead wrote last and nobody answered this long -> remind Azeem once
+DECISIONS_EVERY_SEC = 1800     # look for Claude's decisions in "Chats to read" this often
+NUDGE_BLOCK = re.compile(r"(price|discount|offer|package|rs\.?\s?\d|pkr|\$|usd|aed|£|%|free|deal|guarantee|"
+                         r"http|www\.|\{)", re.I)    # a nudge never talks money, offers or links
 CONTROL_EVERY_SEC = 120        # read Switch / New per day this often
 STATUS_EVERY_SEC = 300         # write the Heartbeat + live numbers this often
 LOCK_PORT = 47652              # only one copy runs: the first one holds this local port
-VERSION = "2026-12-22 slow page fix + test mode"
+VERSION = "2026-12-22 chat reader (follow-up only)"
 REGION_OF_PREFIX = [("971", "uae"), ("44", "uk"), ("61", "australia"), ("92", "pk"), ("1", "na")]
 REGION_OF_COUNTRY = {"UAE": "uae", "UK": "uk", "US": "na", "Canada": "na", "Australia": "australia",
                      "Pakistan": "pk"}
@@ -446,7 +455,8 @@ def fetch_leads():
     Dead check) and Past client (monthly offer)."""
     out, body = [], {"filter": {"and": [
         {"property": "Channel", "select": {"equals": "WhatsApp"}},
-        {"or": [{"property": "Status", "select": {"equals": s}} for s in ("Queued", "Contacted", "Past client")]}]},
+        {"or": [{"property": "Status", "select": {"equals": s}}
+                for s in ("Queued", "Contacted", "Past client") + TALKING]}]},
         "page_size": 100}
     while True:
         data = notion("POST", f"/databases/{LEADS_DB}/query", body)
@@ -1063,6 +1073,143 @@ def record_sent(state, job, lead, today, text, resent=True):
     state["last_sent_at"] = time.time()
 
 
+# ---------------------------------------------------------------- conversations: follow up only when they go quiet
+# Azeem (22 Dec): the sender never ANSWERS a lead. Azeem handles every reply. The sender only reads chats with
+# leads who are talking to Azeem, to know whether a follow-up is due:
+#   - the lead wrote last  -> waiting on Azeem: no follow-up (Azeem is reminded once after a day);
+#   - Azeem wrote last and the lead has been quiet NUDGE_QUIET_DAYS -> the chat is copied to Notion "Chats to read";
+#     Claude reads it once a day and decides: Nudge (with a short, plain nudge), No follow-up (meeting booked,
+#     not interested, finished, waiting on Azeem) or Ask Azeem (unsure);
+#   - the sender carries out the decision, only if nobody wrote since the copy, then deletes the copy.
+def chat_lines(msgs, limit=30):
+    return "\n".join(("Lead: " if way == "in" else "Us: ") + re.sub(r"\s+", " ", t).strip()[:300]
+                      for way, t in msgs[-limit:])[-1900:]
+
+
+def copy_chat(lead, msgs, c, quiet_days):
+    notion("POST", "/pages", {"parent": {"database_id": CHATS_DB}, "properties": {
+        "Lead": {"title": [{"text": {"content": (lead["business"] or lead["first_name"] or lead["phone"])[:100]}}]},
+        "Lead ID": txt(lead["id"]), "Phone": txt("+" + lead["phone"]), "Chat": txt(chat_lines(msgs)),
+        "Last message": txt(c["last"]), "Quiet days": {"number": quiet_days},
+        "Nudges sent": {"number": c.get("nudges", 0)}}})
+
+
+def watch_chat(wa, lead, state, now=None):
+    """Read a talking lead's chat once; copy it to Notion when a follow-up decision is needed."""
+    now = time.time() if now is None else now
+    state.setdefault("checked", {})[lead["id"]] = now
+    if wa.open_chat(lead["phone"]) != "ok":
+        return
+    wa.wait_loaded()
+    msgs = wa.messages()
+    if not msgs:
+        return
+    way, text = msgs[-1]
+    chats = state.setdefault("chat", {})
+    c = chats.get(lead["id"], {})
+    snip = snippet(text)
+    if c.get("last") != snip:                                   # something new in the chat
+        if c and way == "in":
+            ping(f"🔴 {lead['business'] or lead['first_name']} wrote again on WhatsApp",
+                 f"+{lead['phone']}: {re.sub(chr(10), ' ', text)[:300]}", loud=True)
+        c = {"last": snip, "way": way, "since": now, "nudges": c.get("nudges", 0)}
+        chats[lead["id"]] = c
+    cfg = test_cfg()
+    day = cfg["day_minutes"] * 60 if lead["phone"] in cfg.get("phones", ()) and cfg.get("day_minutes") else 86400
+    quiet = (now - c["since"]) / day                                # in days (test phone: in test "days")
+    if way == "in":
+        if not c.get("reminded") and quiet * 24 >= WAITING_PING_HOURS:
+            c["reminded"] = True
+            ping(f"⏳ {lead['business'] or lead['first_name']} is waiting for your answer",
+                 f"+{lead['phone']} wrote {int(quiet * 24)} h ago and nobody has answered yet.", loud=True)
+        return
+    if quiet >= NUDGE_QUIET_DAYS and c.get("nudges", 0) < MAX_NUDGES and c.get("copied") != snip:
+        copy_chat(lead, msgs, c, int(quiet))
+        c["copied"] = snip
+        log(f"CHAT COPIED for Claude to read: {lead['business']} (quiet {int(quiet)} days)")
+
+
+def nudge_ok(text):
+    return bool(text) and 3 <= len(text) <= 300 and not NUDGE_BLOCK.search(text)
+
+
+def pending_decisions():
+    data = notion("POST", f"/databases/{CHATS_DB}/query", {
+        "filter": {"property": "Decision", "select": {"is_not_empty": True}}, "page_size": 50})
+    out = []
+    for p in data.get("results", []):
+        g = lambda k: _plain(p["properties"].get(k))  # noqa: E731
+        out.append({"row": p["id"], "lead_id": g("Lead ID"), "phone": re.sub(r"\D", "", g("Phone") or ""),
+                    "name": g("Lead"), "decision": g("Decision"), "nudge": (g("Nudge text") or "").strip(),
+                    "reason": g("Reason"), "last": g("Last message")})
+    return out
+
+
+def delete_row(row_id):
+    notion("PATCH", f"/pages/{row_id}", {"archived": True})
+
+
+def act_on_decisions(wa, state, now=None):
+    """Carry out Claude's decisions from "Chats to read", then delete each copy. Returns True if a nudge was sent."""
+    now_dt = now or dt.datetime.now(dt.timezone.utc)
+    chats = state.setdefault("chat", {})
+    for r in pending_decisions():
+        c = chats.setdefault(r["lead_id"], {})
+        name = r["name"] or "+" + r["phone"]
+        if r["decision"] == "Ask Azeem":
+            ping(f"🟠 Claude: {name} needs your call", f"+{r['phone']}: {r['reason'][:300]}", loud=True)
+            delete_row(r["row"])
+            continue
+        if r["decision"] != "Nudge":
+            log(f"no follow-up for {name}: {r['reason'][:100]}")
+            delete_row(r["row"])
+            continue
+        if not nudge_ok(r["nudge"]) or c.get("nudges", 0) >= MAX_NUDGES:
+            ping(f"🟠 Nudge for {name} not sent", f"It broke the rules (money, offers, links, length or the "
+                 f"2-nudge limit): \"{r['nudge'][:200]}\". Over to you.", loud=True)
+            delete_row(r["row"])
+            continue
+        cfg = test_cfg(now_dt)
+        is_test = r["phone"] in cfg.get("phones", ())
+        if state.get("panel_paused") or (cfg.get("only") and not is_test):
+            continue                                            # keep it for later
+        if not is_test and not in_hours(region_of(r["phone"]), now_dt):
+            continue
+        key = f"nudge:{r['row']}"                               # one nudge per copied chat, ever
+        if delivered(state, r["lead_id"], key):
+            delete_row(r["row"])
+            continue
+        if wa.open_chat(r["phone"], r["nudge"]) != "ok":
+            continue
+        wa.wait_loaded()
+        msgs = wa.messages()
+        if not msgs or (snippet(msgs[-1][1]) != r["last"] and not text_in_chat(wa, r["nudge"])):
+            log(f"chat with {name} changed since it was copied: no nudge, it will be read again")
+            c.pop("copied", None)
+            delete_row(r["row"])
+            continue
+        if not text_in_chat(wa, r["nudge"]):
+            if not wa.send_open(r["nudge"]):
+                time.sleep(4)
+                if not text_in_chat(wa, r["nudge"]):
+                    log(f"nudge to {name} did not send, will try again")
+                    continue
+        state.setdefault("delivered", {}).setdefault(r["lead_id"], {})[key] = time.time()
+        c["nudges"] = c.get("nudges", 0) + 1
+        save_state(state)
+        delete_row(r["row"])
+        try:
+            update(r["lead_id"], {"Last touch": d(dt.datetime.now(HOME_TZ).date())})
+        except Exception as e:
+            log(f"Notion update after nudge failed (nudge WAS sent): {e}")
+        bump(state, "nudges")
+        log(f"SENT nudge {c['nudges']}: {name} (+{r['phone']})")
+        state["last_sent"] = f"{dt.datetime.now(HOME_TZ):%d %b %H:%M} nudge {c['nudges']} to {name}"
+        state["last_sent_at"] = time.time()
+        return True                                             # one per round, then the normal gap
+    return False
+
+
 def sweep_replies(wa, leads, state, until):
     """While waiting out the gap between messages: open chats of contacted leads not checked recently."""
     checked = state.setdefault("checked", {})
@@ -1079,6 +1226,20 @@ def sweep_replies(wa, leads, state, until):
                 replies += 1
         except Exception as e:
             log(f"reply check failed for {l['business']}: {e}")
+    cfg = test_cfg()
+    every = lambda l: (cfg["day_minutes"] * 60 if l["phone"] in cfg.get("phones", ()) and cfg.get("day_minutes")  # noqa: E731
+                       else WATCH_HOURS * 3600)
+    talking = sorted((l for l in leads if l["status"] in TALKING),
+                     key=lambda l: checked.get(l["id"], 0) + every(l))
+    for l in talking:
+        if time.time() > until - 20 or STOP_FILE.exists():
+            break
+        if time.time() - checked.get(l["id"], 0) < every(l):
+            continue
+        try:
+            watch_chat(wa, l, state)
+        except Exception as e:
+            log(f"chat watch failed for {l['business']}: {e}")
     while time.time() < until and not STOP_FILE.exists():
         time.sleep(1)
     return replies
@@ -1227,7 +1388,7 @@ def main():
         today_ramp = ramp_today(state, summary_day)
         ping("WhatsApp sender started", f"Today up to {today_ramp} new first messages in 2 batches per region, plus "
              f"follow-ups (day 2, 5, 10), 90-120 s apart.")
-        fetched, updated, controlled, statused = 0, time.time(), time.time(), 0
+        fetched, updated, controlled, statused, decided = 0, time.time(), time.time(), 0, 0
         while True:
             if STOP_FILE.exists():
                 stopped = True
@@ -1245,6 +1406,15 @@ def main():
             if time.time() - statused > STATUS_EVERY_SEC:
                 statused = time.time()
                 write_status(state, leads)
+            if time.time() - decided > DECISIONS_EVERY_SEC:
+                decided = time.time()
+                try:
+                    if act_on_decisions(wa, state):
+                        save_state(state)
+                        sweep_replies(wa, leads, state, time.time() + gap_seconds())
+                        continue
+                except Exception as e:
+                    log(f"decisions check failed: {e}")
             job = next_job(leads, state)
             if not job:
                 sweep_replies(wa, leads, state, time.time() + CONTROL_EVERY_SEC)

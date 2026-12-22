@@ -424,3 +424,118 @@ def test_record_sent_remembers_test_timing(tmp_path, monkeypatch):
     state = {}
     ws.record_sent(state, ("new", me), me, dt.date(2026, 12, 22), "Hi")
     assert state["test_first"]["me"] == 1e9 and state["test_last"]["me"] == 1e9
+
+
+# ---------------------------------------------------------------- conversations: follow up only when quiet
+class ChatWA(FakeWA):
+    def __init__(self, chat):
+        super().__init__()
+        self.chat = list(chat)
+
+
+def _chat_env(monkeypatch, tmp_path):
+    _quiet(monkeypatch, tmp_path)
+    pings, rows, deleted, updates = [], [], [], []
+    monkeypatch.setattr(ws, "ping", lambda title, msg, loud=False: pings.append(title))
+    monkeypatch.setattr(ws, "copy_chat", lambda lead, msgs, c, q: rows.append((lead["id"], c["last"], q)))
+    monkeypatch.setattr(ws, "delete_row", lambda rid: deleted.append(rid))
+    monkeypatch.setattr(ws, "update", lambda lid, props: updates.append(props))
+    return pings, rows, deleted, updates
+
+
+def test_lead_wrote_last_never_gets_a_follow_up_only_azeem_is_reminded(monkeypatch, tmp_path):
+    pings, rows, _, _ = _chat_env(monkeypatch, tmp_path)
+    talk = lead(status="Replied", phone="923001112222", region="pk")
+    wa, state = ChatWA([("out", "Hi Arc, ideas?\n10:00"), ("in", "yes send\n10:05")]), {}
+    ws.watch_chat(wa, talk, state, now=1000)
+    ws.watch_chat(wa, talk, state, now=1000 + 25 * 3600)
+    ws.watch_chat(wa, talk, state, now=1000 + 99 * 3600)
+    assert rows == [] and wa.sends == 0
+    assert len(pings) == 1 and "waiting for your answer" in pings[0]
+
+
+def test_azeem_wrote_last_and_3_quiet_days_copies_chat_once(monkeypatch, tmp_path):
+    pings, rows, _, _ = _chat_env(monkeypatch, tmp_path)
+    talk = lead(status="Azeem handling", phone="923001112222", region="pk")
+    wa, state = ChatWA([("in", "yes\n10:05"), ("out", "Here are the ideas...\n10:30")]), {}
+    ws.watch_chat(wa, talk, state, now=0)
+    ws.watch_chat(wa, talk, state, now=2.9 * 86400)
+    assert rows == []
+    ws.watch_chat(wa, talk, state, now=3.1 * 86400)
+    ws.watch_chat(wa, talk, state, now=4 * 86400)
+    assert len(rows) == 1 and wa.sends == 0
+    wa.chat.append(("in", "thanks, call friday?\n09:00"))            # they wrote: Azeem pinged, clock restarts
+    ws.watch_chat(wa, talk, state, now=5 * 86400)
+    assert any("wrote again" in p for p in pings)
+
+
+def _decision(**kw):
+    base = {"row": "r1", "lead_id": "p1", "phone": "923001112222", "name": "Arc", "decision": "Nudge",
+            "nudge": "Hi Arc, just checking you saw the ideas above?", "reason": "", "last": snippet_of("Here are the ideas...\n10:30")}
+    base.update(kw)
+    return base
+
+
+def snippet_of(t):
+    return ws.snippet(t)
+
+
+AFTERNOON_PK = dt.datetime(2026, 12, 22, 9, 0, tzinfo=UTC)          # 14:00 Karachi
+
+
+def test_nudge_sent_once_when_chat_unchanged(monkeypatch, tmp_path):
+    _, _, deleted, updates = _chat_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(ws, "pending_decisions", lambda: [_decision()])
+    wa = ChatWA([("in", "yes\n10:05"), ("out", "Here are the ideas...\n10:30")])
+    state = {}
+    assert ws.act_on_decisions(wa, state, AFTERNOON_PK) is True
+    assert wa.sends == 1 and deleted == ["r1"] and state["chat"]["p1"]["nudges"] == 1
+    assert ws.act_on_decisions(wa, state, AFTERNOON_PK) is False      # same row again: never twice
+    assert wa.sends == 1
+
+
+def test_no_nudge_if_lead_wrote_since_copy(monkeypatch, tmp_path):
+    _, _, deleted, _ = _chat_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(ws, "pending_decisions", lambda: [_decision()])
+    wa = ChatWA([("out", "Here are the ideas...\n10:30"), ("in", "busy this week\n11:00")])
+    state = {"chat": {"p1": {"copied": "x"}}}
+    assert ws.act_on_decisions(wa, state, AFTERNOON_PK) is False
+    assert wa.sends == 0 and deleted == ["r1"] and "copied" not in state["chat"]["p1"]
+
+
+def test_nudge_with_money_or_offer_is_never_sent(monkeypatch, tmp_path):
+    pings, _, deleted, _ = _chat_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(ws, "pending_decisions",
+                        lambda: [_decision(nudge="Hi, we can do a 20% discount this week?")])
+    wa = ChatWA([("out", "Here are the ideas...\n10:30")])
+    assert ws.act_on_decisions(wa, {}, AFTERNOON_PK) is False
+    assert wa.sends == 0 and deleted == ["r1"] and "not sent" in pings[0]
+
+
+def test_no_follow_up_and_ask_azeem_only_delete_the_copy(monkeypatch, tmp_path):
+    pings, _, deleted, _ = _chat_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(ws, "pending_decisions", lambda: [
+        _decision(row="a", decision="No follow-up", reason="meeting booked Fri 5 pm"),
+        _decision(row="b", decision="Ask Azeem", reason="asked about price")])
+    wa = ChatWA([("out", "Here are the ideas...\n10:30")])
+    assert ws.act_on_decisions(wa, {}, AFTERNOON_PK) is False
+    assert wa.sends == 0 and deleted == ["a", "b"] and "needs your call" in pings[0]
+
+
+def test_two_nudges_max(monkeypatch, tmp_path):
+    pings, _, _, _ = _chat_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(ws, "pending_decisions", lambda: [_decision()])
+    wa = ChatWA([("out", "Here are the ideas...\n10:30")])
+    assert ws.act_on_decisions(wa, {"chat": {"p1": {"nudges": 2}}}, AFTERNOON_PK) is False
+    assert wa.sends == 0
+
+
+def test_nudges_wait_in_test_only_mode_and_off_hours(monkeypatch, tmp_path):
+    _, _, deleted, _ = _chat_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(ws, "pending_decisions", lambda: [_decision()])
+    wa = ChatWA([("out", "Here are the ideas...\n10:30")])
+    night = dt.datetime(2026, 12, 22, 19, 0, tzinfo=UTC)              # 00:00 Karachi
+    assert ws.act_on_decisions(wa, {}, night) is False and deleted == []
+    (tmp_path / "test.json").write_text(json.dumps({"until": "2999-01-01T00:00:00+05:00", "only": True,
+                                                     "phones": ["+923009999999"]}))
+    assert ws.act_on_decisions(wa, {}, AFTERNOON_PK) is False and wa.sends == 0 and deleted == []
