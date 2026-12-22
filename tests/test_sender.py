@@ -4,11 +4,19 @@ import importlib.util
 import json
 from pathlib import Path
 
+import pytest
+
 spec = importlib.util.spec_from_file_location("wa_sender", Path(__file__).parent.parent / "sender" / "wa_sender.py")
 ws = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ws)
 
 UTC = dt.timezone.utc
+
+
+@pytest.fixture(autouse=True)
+def _no_repo_test_json(tmp_path, monkeypatch):
+    """Tests never read the live sender/test.json (it may hold a test-only mode)."""
+    monkeypatch.setattr(ws, "HERE", tmp_path)
 
 
 def lead(**kw):
@@ -372,3 +380,47 @@ def test_program_errors_never_kill_a_lead(monkeypatch):
     for _ in range(3):
         ws.fail(lead(), state, "chat did not open")
     assert state["hold"]["p1"] > 0 and "p1" not in state.get("skip", [])
+
+
+def test_test_only_mode_messages_nobody_else_and_follow_ups_come_in_minutes(tmp_path, monkeypatch):
+    monkeypatch.setattr(ws, "HERE", tmp_path)
+    noon = dt.datetime(2026, 12, 22, 8, 0, tzinfo=UTC)                # 13:00 Karachi
+    me = lead(id="me", phone="923001112222", region="pk", source="Scraped")
+    real = lead(id="real", phone="923009998888", region="pk", source="Excel")
+    (tmp_path / "test.json").write_text(json.dumps({"until": "2026-12-29T00:00:00+05:00", "only": True,
+                                                     "day_minutes": 5, "phones": ["+923001112222"]}))
+    assert ws.next_job([real], {}, noon) is None                      # real leads wait
+    assert ws.next_job([real, me], {}, noon)[1]["id"] == "me"
+    t0 = noon.timestamp()
+    state = {"test_first": {"me": t0}, "test_last": {"me": t0}}
+    sent = dict(me, status="Contacted", touches=1, contacted="2026-12-22", last_touch="2026-12-22")
+    assert ws.next_job([sent], state, noon + dt.timedelta(minutes=9)) is None
+    job = ws.next_job([sent], state, noon + dt.timedelta(minutes=10))  # "day 2" = 10 minutes
+    assert job[0] == "followup" and job[2] == 1
+    state["test_last"]["me"] = t0 + 600
+    later = dict(sent, touches=2)
+    assert ws.next_job([later], state, noon + dt.timedelta(minutes=20)) is None
+    assert ws.next_job([later], state, noon + dt.timedelta(minutes=25))[2] == 2
+    done = dict(sent, touches=4)
+    assert ws.next_job([done], state, noon + dt.timedelta(minutes=70))[0] == "dead"
+    assert ws.next_job([real, me], {"panel_paused": True}, noon) is None
+
+
+def test_empty_test_only_list_sends_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(ws, "HERE", tmp_path)
+    noon = dt.datetime(2026, 12, 22, 8, 0, tzinfo=UTC)
+    (tmp_path / "test.json").write_text(json.dumps({"until": "2026-12-29T00:00:00+05:00", "only": True,
+                                                     "phones": []}))
+    assert ws.next_job([lead(id="real", phone="923009998888", region="pk")], {}, noon) is None
+
+
+def test_record_sent_remembers_test_timing(tmp_path, monkeypatch):
+    _quiet(monkeypatch, tmp_path)
+    monkeypatch.setattr(ws, "HERE", tmp_path)
+    monkeypatch.setattr(ws, "update", lambda *a, **k: None)
+    (tmp_path / "test.json").write_text(json.dumps({"until": "2999-01-01T00:00:00+05:00", "only": True,
+                                                     "day_minutes": 5, "phones": ["+923001112222"]}))
+    me = lead(id="me", phone="923001112222", region="pk")
+    state = {}
+    ws.record_sent(state, ("new", me), me, dt.date(2026, 12, 22), "Hi")
+    assert state["test_first"]["me"] == 1e9 and state["test_last"]["me"] == 1e9

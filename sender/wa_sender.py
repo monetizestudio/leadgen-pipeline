@@ -78,12 +78,12 @@ UPDATE_FILES = ["wa_sender.py", "offers.json", "test.json"]
 # never replaced: Windows reads a running .bat line by line, so changing it under itself would break it.
 HELPER_FILES = ["run_hidden.vbs", "stop_sender.bat", "install_autostart.bat", "remove_autostart.bat"]
 HELPER_IF_MISSING = ["sender_loop.bat"]
-RESET_TOKEN = "2026-12-22-fix2"   # changing this clears the self-pause, failure counts and skip list once
+RESET_TOKEN = "2026-12-22-fix3"   # changing this clears the self-pause, failure counts and skip list once
 CONTROL_DB = "43e3ff41f39f81799133eccfa6bb9074"   # Notion "WhatsApp Sender Control" > "Sender switch + live status"
 CONTROL_EVERY_SEC = 120        # read Switch / New per day this often
 STATUS_EVERY_SEC = 300         # write the Heartbeat + live numbers this often
 LOCK_PORT = 47652              # only one copy runs: the first one holds this local port
-VERSION = "2026-12-22 ideas message"
+VERSION = "2026-12-22 slow page fix + test mode"
 REGION_OF_PREFIX = [("971", "uae"), ("44", "uk"), ("61", "australia"), ("92", "pk"), ("1", "na")]
 REGION_OF_COUNTRY = {"UAE": "uae", "UK": "uk", "US": "na", "Canada": "na", "Australia": "australia",
                      "Pakistan": "pk"}
@@ -548,16 +548,45 @@ def sent_today(state, now=None):
                                          else now.astimezone(HOME_TZ).date().isoformat(), 0)
 
 
-def load_test(now=None):
-    """sender/test.json (set by Claude on GitHub): {"until": ISO time, "phones": [...]}. Until then, those leads
-    get their first message right away, outside batches and hours (still 90-120 s apart, still the daily max)."""
+def test_cfg(now=None):
+    """sender/test.json (set by Claude on GitHub): {"until": ISO time, "phones": [...], "only": bool,
+    "day_minutes": n}. Until 'until':
+      - those leads get their messages right away, outside batches and hours (still 90-120 s apart);
+      - only = true: NOBODY else is messaged (real leads wait while Azeem tests on his own second phone);
+      - day_minutes = n: for those leads one "day" lasts n minutes, so follow-up 1 (day 2) comes after 2n
+        minutes, follow-up 2 after 5n, follow-up 3 after 10n, Dead after 14n.
+    Ignored after 'until'."""
     try:
         t = json.loads((HERE / "test.json").read_text(encoding="utf-8"))
         until = dt.datetime.fromisoformat(t.get("until", ""))
     except (OSError, ValueError, TypeError):
-        return set()
+        return {}
     now = now or dt.datetime.now(dt.timezone.utc)
-    return {re.sub(r"\D", "", p) for p in t.get("phones", [])} if now < until else set()
+    if now >= until:
+        return {}
+    return {"phones": {re.sub(r"\D", "", p) for p in t.get("phones", [])}, "only": bool(t.get("only")),
+            "day_minutes": float(t.get("day_minutes") or 0)}
+
+
+def load_test(now=None):
+    return test_cfg(now).get("phones", set())
+
+
+def test_due(lead, state, cfg, now):
+    """Test lead in fast mode: ('followup', n) / ('dead',) / None, counting minutes since its first message."""
+    first = state.get("test_first", {}).get(lead["id"])
+    if lead["status"] != "Contacted" or not first:
+        return None
+    mins = (now.timestamp() - first) / 60
+    dm = cfg["day_minutes"]
+    if now.timestamp() - state.get("test_last", {}).get(lead["id"], 0) < dm * 60:
+        return None                                                   # one message per test "day"
+    n = lead["touches"]
+    if n in FOLLOWUP_AFTER and mins >= FOLLOWUP_AFTER[n] * dm:
+        return ("followup", n)
+    if n >= 4 and mins >= DEAD_AFTER_DAYS * dm:
+        return ("dead",)
+    return None
 
 
 def next_job(leads, state, now=None):
@@ -573,9 +602,23 @@ def next_job(leads, state, now=None):
               or state.get("brake_until", 0) > now.timestamp())
     jobs = []
     allowed = {}
-    test = load_test(now)
+    cfg = test_cfg(now)
+    test = cfg.get("phones", set())
     for l in leads:
         if l["id"] in skip:
+            continue
+        if cfg.get("only") and l["phone"] not in test:
+            continue                                              # test-only mode: real leads wait
+        if l["phone"] in test and cfg.get("day_minutes"):
+            if paused:
+                continue
+            due = test_due(l, state, cfg, now)
+            if due and due[0] == "dead":
+                jobs.append((0, 0, "", ("dead", l)))
+            elif due:
+                jobs.append((1, due[1], l["contacted"], ("followup", l, due[1])))
+            elif l["status"] == "Queued":
+                jobs.append((2, 0, "", ("new", l)))
             continue
         today = local_today(l["region"], now)
         if is_dead(l, today):
@@ -630,8 +673,17 @@ class WhatsApp:
         except Exception:
             return False
 
+    def goto(self, url):
+        """Open a WhatsApp Web address. WhatsApp Web is heavy and on a slow line its 'load' event can take more than
+        30 s (22 Dec: every send failed with 'Page.goto: Timeout 30000ms'). So only wait for the page to start
+        loading; the callers then wait for the chat list / typing box themselves."""
+        try:
+            self.page.goto(url, wait_until="commit", timeout=90_000)
+        except Exception as e:
+            log(f"page slow to open ({str(e)[:80]}), waiting for it anyway")
+
     def ensure_login(self):
-        self.page.goto(self.URL)
+        self.goto(self.URL)
         if self.logged_in(90):
             return
         log("Not logged in: scan the QR code in the WhatsApp window with the business phone.")
@@ -643,18 +695,21 @@ class WhatsApp:
     def open_chat(self, phone, text=""):
         """'ok' (chat open), 'invalid' (number not on WhatsApp) or 'error'."""
         url = f"{self.URL}/send?phone={phone}" + (f"&text={quote(text)}" if text else "")
-        self.page.goto(url)
+        self.goto(url)
         box = "footer div[contenteditable='true']"
-        for _ in range(60):                                  # up to ~60 s for the chat to open
+        for _ in range(90):                                  # up to ~90 s for the chat to open
             if self.page.locator(box).count():
                 time.sleep(2)
                 return "ok"
-            body = self.page.locator("body").inner_text(timeout=5000) if self.page.locator("body").count() else ""
+            try:
+                body = self.page.locator("body").inner_text(timeout=5000) if self.page.locator("body").count() else ""
+            except Exception:                                # page still loading
+                body = ""
             if "invalid" in body.lower() and "phone number" in body.lower():
                 return "invalid"
             if self.page.locator("canvas[aria-label*='Scan'], div[data-ref]").count():
                 self.ensure_login()
-                self.page.goto(url)
+                self.goto(url)
             time.sleep(1)
         return "error"
 
@@ -995,6 +1050,10 @@ def record_sent(state, job, lead, today, text, resent=True):
         nxt = start + dt.timedelta(days=FOLLOWUP_AFTER.get(n + 1, DEAD_AFTER_DAYS))   # next FU, or the Dead day
         update(lead["id"], {"Touches": {"number": n + 1}, "Last touch": d(today), "Next follow-up": d(nxt)})
         bump(state, "followups", lead)
+    if lead["phone"] in load_test():
+        if kind == "new":
+            state.setdefault("test_first", {})[lead["id"]] = time.time()
+        state.setdefault("test_last", {})[lead["id"]] = time.time()
     if not resent:
         return
     log(f"SENT {kind}{' ' + str(job[2]) if kind == 'followup' else ''}: {lead['business']} (+{lead['phone']}, "
@@ -1149,7 +1208,7 @@ def main():
     lock = single_instance()  # noqa: F841  (kept open while the sender runs)
     state = load_state()
     if state.get("reset_token") != RESET_TOKEN:          # one-off reset pushed from GitHub
-        for k in ("brake_until", "fail_run", "fails", "skip"):
+        for k in ("brake_until", "fail_run", "fails", "skip", "hold"):
             state.pop(k, None)
         state["reset_token"] = RESET_TOKEN
         save_state(state)

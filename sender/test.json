@@ -1,7 +1,7 @@
 {
-  "_how": "Live test set by Claude. Until 'until', these numbers get their first message right away, outside batches and business hours (still 90-120 s apart). Ignored after 'until'.",
-  "until": "2026-12-21T21:30:00+05:00",
-  "phones": ["+923240298315",
-             "+923049434848", "+923319331717", "+923177177777", "+923432012038", "+923002577249",
-             "+923177555517", "+923359278673", "+923322081670", "+923219408505", "+923044449827"]
+  "_how": "Live test set by Claude. Until 'until': listed numbers get messages right away (still 90-120 s apart); only=true means NOBODY else is messaged; day_minutes=n makes one 'day' n minutes for listed numbers (follow-up 1 after 2n min, 2 after 5n, 3 after 10n, Dead after 14n). Ignored after 'until'. 22 Dec: real leads wait while Azeem tests on his own second phone (number to be added).",
+  "until": "2026-12-29T23:59:00+05:00",
+  "only": true,
+  "day_minutes": 5,
+  "phones": []
 }
