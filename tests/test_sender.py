@@ -44,8 +44,10 @@ def test_two_batches_a_day_in_recipient_time():
     # Monday 21 Dec 2026. 06:00 UTC = 10:00 Dubai: before batch 1
     assert ws.batch_open("uae", dt.datetime(2026, 12, 21, 6, 0, tzinfo=UTC)) == 0
     assert ws.batch_open("uae", dt.datetime(2026, 12, 21, 6, 30, tzinfo=UTC)) == 1     # 10:30 Dubai
-    assert ws.batch_open("uae", dt.datetime(2026, 12, 21, 9, 30, tzinfo=UTC)) == 2     # 13:30 Dubai
-    assert ws.batch_open("uae", dt.datetime(2026, 12, 21, 14, 0, tzinfo=UTC)) == 0     # 18:00 Dubai: closed
+    assert ws.batch_open("uae", dt.datetime(2026, 12, 21, 9, 30, tzinfo=UTC)) == 1     # 13:30 Dubai: break
+    assert ws.batch_open("uae", dt.datetime(2026, 12, 21, 11, 30, tzinfo=UTC)) == 2    # 15:30 Dubai
+    assert ws.batch_open("uae", dt.datetime(2026, 12, 21, 17, 59, tzinfo=UTC)) == 2    # 21:59 Dubai: still open
+    assert ws.batch_open("uae", dt.datetime(2026, 12, 21, 18, 0, tzinfo=UTC)) == 0     # 22:00 Dubai: closed
     assert ws.batch_open("uae", dt.datetime(2026, 12, 20, 7, 0, tzinfo=UTC)) == 0      # Sunday
 
 
@@ -74,9 +76,9 @@ def test_new_leads_batch_1_gets_half_then_rest():
     assert ws.new_allowed("uae", leads, st, b1) == 10          # 20 today, only region -> 10 in batch 1
     st["new"] = {"2026-12-21": {"uae": 10}}
     assert ws.next_job(leads, st, b1) is None                  # batch 1 done: wait for the break to end
-    assert ws.next_job(leads, st, b1.replace(hour=9, minute=40))[0] == "new"   # 13:40 Dubai, batch 2
+    assert ws.next_job(leads, st, b1.replace(hour=11, minute=40))[0] == "new"  # 15:40 Dubai, batch 2
     st["new"]["2026-12-21"]["uae"] = 20
-    assert ws.next_job(leads, st, b1.replace(hour=9, minute=40)) is None
+    assert ws.next_job(leads, st, b1.replace(hour=11, minute=40)) is None
 
 
 def test_excel_and_referral_go_before_scraped_and_linkedin_is_not_capped():
@@ -182,13 +184,13 @@ def test_daily_results_are_counted_per_source_and_kept_in_state():
 
 def test_test_json_sends_listed_leads_right_away(tmp_path, monkeypatch):
     monkeypatch.setattr(ws, "HERE", tmp_path)
-    night = dt.datetime(2026, 12, 21, 14, 0, tzinfo=UTC)               # 19:00 Karachi: outside batches
+    night = dt.datetime(2026, 12, 21, 17, 10, tzinfo=UTC)              # 22:10 Karachi: outside send hours
     z = lead(id="z", phone="923240298315", region="pk", source="Excel")
     assert ws.next_job([z], {}, night) is None
-    (tmp_path / "test.json").write_text(json.dumps({"until": "2026-12-21T21:30:00+05:00",
+    (tmp_path / "test.json").write_text(json.dumps({"until": "2026-12-21T23:30:00+05:00",
                                                      "phones": ["+923240298315"]}))
     assert ws.next_job([z], {}, night)[1]["id"] == "z"
-    assert ws.next_job([z], {}, night.replace(hour=17)) is None        # 22:00 Karachi: test over
+    assert ws.next_job([z], {}, night.replace(hour=18, minute=40)) is None   # 23:40 Karachi: test over
     assert ws.next_job([z], {"paused": True}, night) is None
 
 
@@ -348,3 +350,21 @@ def test_business_that_is_just_the_persons_name_reads_naturally():
     assert ws.company_name(lead(first_name="Saleem", business="Saleem Ahmed")) == "your business"
     assert ws.company_name(lead(first_name="Ali", business="Ali Foods")) == "Ali Foods"
     assert ws.company_name(lead(first_name="Zeeshan", business="Makhani Estate")) == "Makhani Estate"
+
+
+def test_azeem_typing_in_the_chat_stops_automatic_messages():
+    sent = [ws.snippet("Hi Saleem, Azeem here from Monetize Studio. I can put together 3 ideas")]
+    ours = ("out", "Hi Saleem, Azeem here from Monetize Studio. I can put together 3 ideas\n11:49")
+    assert not ws.manual_out([ours], sent)
+    assert ws.manual_out([ours, ("out", "Salam Saleem bhai, kal milte hain?")], sent)
+    assert not ws.manual_out([("out", "old chat from months ago"), ours], sent)   # before our first: ignored
+    assert not ws.manual_out([ours], [])                                             # nothing sent by us yet
+
+
+def test_program_errors_never_kill_a_lead(monkeypatch):
+    monkeypatch.setattr(ws, "update", lambda *a: (_ for _ in ()).throw(AssertionError("no Notion change")))
+    monkeypatch.setattr(ws, "ping", lambda *a, **k: None)
+    state = {}
+    for _ in range(3):
+        ws.fail(lead(), state, "chat did not open")
+    assert state["hold"]["p1"] > 0 and "p1" not in state.get("skip", [])
