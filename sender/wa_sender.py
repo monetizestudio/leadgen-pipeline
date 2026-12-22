@@ -67,7 +67,7 @@ REGION_WEIGHT = {"uae": 1, "uk": 1, "na": 1, "australia": 1, "pk": 1.5, "other":
 SOURCE_ORDER = {"Excel": 0, "Referral": 1, "Scraped": 2}   # inside a region: Excel leads first, then referrals
 RECHECK_HOURS = 24             # open each contacted lead's chat for a reply at least this often (every follow-up
                                # still checks the chat right before sending, so a replier never gets one)
-NAP_CHECK_SEC = 600            # browser closed: look every 10 minutes whether work is due again
+NAP_CHECK_SEC = 300            # browser closed: look every 5 minutes whether work is due (and for a new version)
 LIGHT_ARGS = ["--disable-gpu", "--disable-extensions", "--disable-background-networking", "--mute-audio",
               "--disable-features=Translate,MediaRouter", "--renderer-process-limit=2"]
 
@@ -97,7 +97,7 @@ NUDGE_BLOCK = re.compile(r"(price|discount|offer|package|rs\.?\s?\d|pkr|\$|usd|a
 CONTROL_EVERY_SEC = 120        # read Switch / New per day this often
 STATUS_EVERY_SEC = 300         # write the Heartbeat + live numbers this often
 LOCK_PORT = 47652              # only one copy runs: the first one holds this local port
-VERSION = "2026-12-22 light mode v2"
+VERSION = "2026-12-22 light mode v3"
 REGION_OF_PREFIX = [("971", "uae"), ("44", "uk"), ("61", "australia"), ("92", "pk"), ("1", "na")]
 REGION_OF_COUNTRY = {"UAE": "uae", "UK": "uk", "US": "na", "Canada": "na", "Australia": "australia",
                      "Pakistan": "pk"}
@@ -1463,17 +1463,14 @@ def nap(state, leads):
     Returns (leads, reason): reason is 'work', 'stop' or 'update'."""
     log("Nothing due: WhatsApp closed until the next job.")
     write_status(state, leads, "Sleeping (browser closed)")
-    last_check = time.time()
     while True:
         for _ in range(NAP_CHECK_SEC):
             if STOP_FILE.exists():
                 return leads, "stop"
             time.sleep(1)
         read_control(state)
-        if time.time() - last_check > UPDATE_EVERY_MIN * 60:
-            last_check = time.time()
-            if check_updates(state):
-                return leads, "update"
+        if check_updates(state):                      # browser is closed, so updating now costs nothing
+            return leads, "update"
         try:
             leads = fetch_leads()
         except Exception as e:
