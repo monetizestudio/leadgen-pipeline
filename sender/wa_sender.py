@@ -1512,7 +1512,7 @@ def main():
     try:
         wa.ensure_login()
         log("Sender started.")
-        write_status(state, leads, "Logged in, loading leads")
+        write_status(state, leads, "Logged in - loading leads")
         today_ramp = ramp_today(state, summary_day)
         ping("WhatsApp sender started", f"Today up to {today_ramp} new first messages in 2 batches per region, plus "
              f"follow-ups (day 2, 5, 10), 90-120 s apart.")
