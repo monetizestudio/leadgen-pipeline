@@ -575,3 +575,38 @@ def test_daily_results_once_per_day(monkeypatch, tmp_path):
     ws.daily_results(state, [])
     ws.daily_results(state, [])
     assert rows == ["2000-01-01"]
+
+
+def test_half_loaded_chat_never_sends(monkeypatch, tmp_path):
+    """Slow laptop: if part of the chat can't be read we can't be sure the message isn't there: don't send."""
+    _quiet(monkeypatch, tmp_path)
+    monkeypatch.setattr(ws, "update", lambda *a, **k: None)
+
+    class SlowWA(FakeWA):
+        partial = True
+
+    wa, state = SlowWA(), {}
+    assert ws.do_job(wa, ("new", lead()), state) is False
+    assert wa.sends == 0 and state["fails"]["p1"] == 1
+
+
+def test_notion_test_phones_join_test_mode(monkeypatch, tmp_path):
+    (tmp_path / "test.json").write_text(json.dumps({"until": "2999-01-01T00:00:00+05:00", "only": True,
+                                                     "phones": []}))
+    monkeypatch.setattr(ws, "NOTION_TEST_PHONES", {"923001112222"})
+    noon = dt.datetime(2026, 12, 22, 8, 0, tzinfo=UTC)
+    me = lead(id="me", phone="923001112222", region="pk")
+    assert ws.next_job([lead(id="real", phone="923009998888", region="pk"), me], {}, noon)[1]["id"] == "me"
+
+
+def test_read_control_reads_test_phones(monkeypatch):
+    monkeypatch.setattr(ws, "NOTION_TEST_PHONES", set())
+    monkeypatch.setattr(ws, "ping", lambda *a, **k: None)
+    row = {"id": "r", "properties": {
+        "Switch": {"type": "select", "select": {"name": "Run"}},
+        "New per day": {"type": "number", "number": None},
+        "Test phones": {"type": "rich_text", "rich_text": [{"plain_text": "0300 1112222, +92 301 0000000"}]}}}
+    monkeypatch.setattr(ws, "notion", lambda *a, **k: {"results": [row]})
+    state = {}
+    ws.read_control(state)
+    assert ws.NOTION_TEST_PHONES == {"923001112222", "923010000000"}
