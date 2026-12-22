@@ -40,8 +40,31 @@ All leads live in the Notion **Leads** database (Channel = WhatsApp). Seven sour
 - Azeem's part: when a lead books, set Status **Meeting** and fill **Meeting date**. Move replies you've worked to
   Interested / Later / Not interested so the scorecard can tell handled replies from forgotten ones.
 
+## Control panel (Notion > Lead Gen HQ > WhatsApp Sender Control)
+One row both Azeem and Claude can change from anywhere, including the Notion phone app:
+- **Switch**: Run = send as planned. Pause = nothing goes out (replies are still watched). Read every 2 minutes,
+  takes effect within about 2-5 minutes.
+- **New per day**: empty = the ramp (20/35/50). A number caps new first messages per day (never above the ramp).
+- Written by the sender every 5 minutes: **Heartbeat**, **State** (Sending, Waiting for batch time, Off hours,
+  Paused by you, Self-paused (failures), Daily limit reached, Error, Stopped by you), **Sent / Failed / Replies
+  today**, **Queue left**, **Last message**, **Last error**, **Version**, **Notes**.
+- `.github/workflows/watchdog.yml` checks the Heartbeat every hour (9 AM-11 PM Karachi) and pings the phone if it
+  is older than 45 minutes: first few hours of an outage, then once a day at 9 AM. Silent after stop_sender.bat.
+- Emergency stop that works even if the laptop or code misbehaves: business phone > WhatsApp > Linked devices >
+  tap the computer > **Log out**. Nothing can be sent after that (scan the QR again to resume).
+
+## Running in the background
+- **run_hidden.vbs** starts the sender with no black window. **install_autostart.bat** (run once) makes Windows
+  start it at every boot. **remove_autostart.bat** undoes that. **stop_sender.bat** stops it completely.
+- The WhatsApp (Chrome) window has to exist (it is how messages are sent). Minimise it. If it is closed, the
+  sender restarts and reopens it within about a minute.
+- Only one copy can run (a second one exits at once), so double starts never double-send.
+- `sender_loop.bat` is the restart loop (instant after an update, 1 minute after a crash). `start_sender.bat`
+  runs the same loop in a visible window, for watching. Log: `sender_log.txt` (and `console_log.txt`).
+- The helper files above are downloaded from GitHub by the sender itself if they are missing.
+
 ## Updates without touching the laptop
-Every 3 hours it downloads the newest `wa_sender.py` and `offers.json` from GitHub
+Every 30 minutes it downloads the newest `wa_sender.py`, `offers.json`, `test.json` and helper files from GitHub
 (monetizestudio/leadgen-pipeline, main branch) and restarts itself if they changed. Claude makes every change on
 GitHub. A broken file is never installed. If Claude adds a file called `sender/PAUSED` to the repo, all sending
 stops until it's removed.
@@ -54,13 +77,15 @@ stops until it's removed.
 4. Open the new file **.env** with Notepad. After `NOTION_TOKEN=` paste the Notion token
    (notion.so/my-integrations > **Lead Pipeline** > Internal Integration Secret > Show > Copy). Save.
 5. Double-click **start_sender.bat**. A browser window opens WhatsApp Web: on the business phone open WhatsApp >
-   Settings > **Linked devices** > **Link a device** and scan the QR code. Done. Your phone gets a
+   Settings > **Linked devices** > **Link a device** and scan the QR code. Your phone gets a
    "WhatsApp sender started" ping.
+6. Close the black window, then double-click **install_autostart.bat**. From now on it runs hidden and starts
+   with Windows.
 
 ## Every day
-Keep the laptop on, plugged in, sleep turned off, and the sender window open (minimised is fine). It restarts
-itself after an update or a crash. If the laptop restarts, double-click **start_sender.bat** again. Notion is the
-record, so it always continues where it stopped. To stop it, close the window.
+Keep the laptop on, plugged in, sleep turned off, and the WhatsApp window open (minimised is fine). Nothing to
+start: it starts with Windows and restarts itself after an update or a crash. Notion is the record, so it always
+continues where it stopped. Check it on the control panel; pause it there.
 
 ## Change things
 Settings are at the top of `wa_sender.py` (RAMP, BATCH_STARTS, SEND_HOURS, FOLLOWUP_AFTER, DEAD_AFTER_DAYS,

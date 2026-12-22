@@ -198,3 +198,55 @@ def test_test_json_sends_listed_leads_right_away(tmp_path, monkeypatch):
 def test_repo_test_json_is_valid():
     t = json.loads((Path(__file__).parent.parent / "sender" / "test.json").read_text(encoding="utf-8"))
     dt.datetime.fromisoformat(t["until"])
+
+
+def test_notion_switch_pause_and_new_per_day(monkeypatch):
+    rows = {"results": [{"id": "ctl", "properties": {
+        "Switch": {"type": "select", "select": {"name": "Pause"}},
+        "New per day": {"type": "number", "number": 10}}}]}
+    monkeypatch.setattr(ws, "notion", lambda *a, **k: rows)
+    monkeypatch.setattr(ws, "ping", lambda *a, **k: None)
+    state = {"plan": {"x": 1}}
+    ws.read_control(state)
+    assert state["panel_paused"] and state["limit"] == 10 and state["plan"] == {} and state["control_id"] == "ctl"
+    now = dt.datetime(2026, 12, 21, 6, 40, tzinfo=UTC)
+    fu = lead(id="f", status="Contacted", touches=1, contacted="2026-12-19")
+    assert ws.next_job([fu], state, now) is None                               # paused: nothing goes out
+    assert ws.status_label(state, [fu], now) == "Paused by you"
+    assert ws.new_today(state, now.date()) == 10                                # cap below the ramp
+    assert ws.new_today({"limit": 99}, now.date()) == 20                        # never above the ramp
+    rows["results"][0]["properties"]["Switch"]["select"]["name"] = "Run"
+    rows["results"][0]["properties"]["New per day"]["number"] = None
+    ws.read_control(state)
+    assert not state["panel_paused"] and state["limit"] is None
+    assert ws.next_job([fu], state, now)[0] == "followup"
+
+
+def test_control_panel_down_keeps_last_settings(monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("down")
+    monkeypatch.setattr(ws, "notion", boom)
+    state = {"panel_paused": True, "limit": 5}
+    ws.read_control(state)
+    assert state["panel_paused"] and state["limit"] == 5
+    ws.write_status({"control_id": "ctl"}, [])                                  # must not raise
+
+
+def test_status_row_has_every_field(monkeypatch):
+    sent = {}
+    monkeypatch.setattr(ws, "notion", lambda m, path, body=None: sent.update(body or {}) or {})
+    state = {"control_id": "ctl", "last_sent": "x", "last_error": "y"}
+    ws.write_status(state, [lead()])
+    props = sent["properties"]
+    for k in ("Heartbeat", "State", "Sent today", "Failed today", "Replies today", "Queue left", "Last message",
+              "Last error", "Version", "Notes"):
+        assert k in props
+    assert props["Queue left"]["number"] == 1
+
+
+def test_windows_helper_files_exist_with_crlf():
+    folder = Path(__file__).parent.parent / "sender"
+    for name in ws.HELPER_FILES + ws.HELPER_IF_MISSING + ["start_sender.bat"]:
+        data = (folder / name).read_bytes()
+        assert b"\r\n" in data and b"\n" not in data.replace(b"\r\n", b""), name
+    assert "sender_loop.bat" in (folder / "run_hidden.vbs").read_text()
