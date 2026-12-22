@@ -70,8 +70,7 @@ RECHECK_HOURS = 24             # open each contacted lead's chat for a reply at 
 NAP_CHECK_SEC = 600            # browser closed: look every 10 minutes whether work is due again
 LIGHT_ARGS = ["--disable-gpu", "--disable-extensions", "--disable-background-networking", "--mute-audio",
               "--disable-features=Translate,MediaRouter", "--renderer-process-limit=2"]
-DESKTOP_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
-              "Chrome/131.0.0.0 Safari/537.36")
+
 FAIL_BRAKE = 5                 # this many failed sends in a row -> pause BRAKE_HOURS and ping (ban protection)
 BRAKE_HOURS = 6
 UPDATE_EVERY_MIN = 30          # look for a newer version (and test.json / PAUSED) on GitHub this often
@@ -98,7 +97,7 @@ NUDGE_BLOCK = re.compile(r"(price|discount|offer|package|rs\.?\s?\d|pkr|\$|usd|a
 CONTROL_EVERY_SEC = 120        # read Switch / New per day this often
 STATUS_EVERY_SEC = 300         # write the Heartbeat + live numbers this often
 LOCK_PORT = 47652              # only one copy runs: the first one holds this local port
-VERSION = "2026-12-22 light mode (closes WhatsApp when idle)"
+VERSION = "2026-12-22 light mode v2"
 REGION_OF_PREFIX = [("971", "uae"), ("44", "uk"), ("61", "australia"), ("92", "pk"), ("1", "na")]
 REGION_OF_COUNTRY = {"UAE": "uae", "UK": "uk", "US": "na", "Canada": "na", "Australia": "australia",
                      "Pakistan": "pk"}
@@ -564,6 +563,10 @@ def sent_today(state, now=None):
                                          else now.astimezone(HOME_TZ).date().isoformat(), 0)
 
 
+STATUS_HOOK = None             # set in main: writes the control panel State while waiting for the QR scan
+NOTION_TEST_PHONES = set()     # control panel "Test phones" (kept in Notion: the GitHub repo is public)
+
+
 def test_cfg(now=None):
     """sender/test.json (set by Claude on GitHub): {"until": ISO time, "phones": [...], "only": bool,
     "day_minutes": n}. Until 'until':
@@ -580,7 +583,8 @@ def test_cfg(now=None):
     now = now or dt.datetime.now(dt.timezone.utc)
     if now >= until:
         return {}
-    return {"phones": {re.sub(r"\D", "", p) for p in t.get("phones", [])}, "only": bool(t.get("only")),
+    return {"phones": {re.sub(r"\D", "", p) for p in t.get("phones", [])} | NOTION_TEST_PHONES,
+            "only": bool(t.get("only")),
             "day_minutes": float(t.get("day_minutes") or 0)}
 
 
@@ -676,11 +680,18 @@ class WhatsApp:
         self.pw = sync_playwright().start()
         self.ctx = self.pw.chromium.launch_persistent_context(
             str(HERE / "wa_profile"), headless=headless, viewport={"width": 1000, "height": 750},
-            args=LIGHT_ARGS, user_agent=DESKTOP_UA if headless else None)
-        if headless:
+            args=LIGHT_ARGS)
+        self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
+        if headless:                                         # WhatsApp refuses "HeadlessChrome": look like Chrome
+            try:
+                ua = self.page.evaluate("navigator.userAgent").replace("HeadlessChrome", "Chrome")
+                cdp = self.ctx.new_cdp_session(self.page)
+                cdp.send("Network.setUserAgentOverride", {"userAgent": ua, "platform": "Windows"})
+                self._cdp = cdp                               # keep it alive
+            except Exception as e:
+                log(f"could not set the browser name: {str(e)[:80]}")
             self.ctx.route("**/*", lambda route: route.abort()
                            if route.request.resource_type in ("image", "media", "font") else route.continue_())
-        self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
 
     def close(self):
         try:
@@ -713,13 +724,15 @@ class WhatsApp:
             self.close()
             self.__init__(headless=False)
             self.goto(self.URL)
-            if self.logged_in(30):
+            if self.logged_in(90):
                 return
         log("Not logged in: scan the QR code in the WhatsApp window with the business phone.")
         ping("ACTION: Scan the WhatsApp QR code", "The lead sender on your laptop is logged out of WhatsApp Web. "
              "Open the sender window and scan the QR code with the business phone (0309 9222667).", loud=True)
         while not self.logged_in(300):
             log("Still waiting for the QR scan...")
+            if STATUS_HOOK:
+                STATUS_HOOK("Waiting for QR scan")
 
     def open_chat(self, phone, text=""):
         """'ok' (chat open), 'invalid' (number not on WhatsApp) or 'error'."""
@@ -756,27 +769,28 @@ class WhatsApp:
         """[(direction, text)] for the loaded messages of the open chat, in order. Direction 'in' = they wrote.
         Uses data-id (true_ = sent by us, false_ = theirs); falls back to the message-in/out classes."""
         out, seen = [], set()
+        self.partial = False                                 # True if a message could not be read (slow laptop)
         rows = self.page.locator(self.ROWS).all()
         if rows:
             for el in rows:
                 try:
-                    did = el.get_attribute("data-id", timeout=2000) or ""
+                    did = el.get_attribute("data-id", timeout=5000) or ""
                     if did in seen:
                         continue
                     seen.add(did)
-                    out.append(("out" if did.startswith("true_") else "in", el.inner_text(timeout=2000)))
+                    out.append(("out" if did.startswith("true_") else "in", el.inner_text(timeout=5000)))
                 except Exception:
-                    continue
+                    self.partial = True
             return out
         for el in self.page.locator("div.message-in, div.message-out").all():
             try:
-                cls = el.get_attribute("class", timeout=2000) or ""
-                out.append(("in" if "message-in" in cls else "out", el.inner_text(timeout=2000)))
+                cls = el.get_attribute("class", timeout=5000) or ""
+                out.append(("in" if "message-in" in cls else "out", el.inner_text(timeout=5000)))
             except Exception:
-                continue
+                self.partial = True
         return out
 
-    def wait_loaded(self, timeout=8):
+    def wait_loaded(self, timeout=15):
         """Give the chat history a moment to appear, so the 'already sent?' check sees it."""
         last, steady = -1, 0
         for _ in range(timeout * 2):
@@ -793,7 +807,10 @@ class WhatsApp:
         box = self._box()
         if box is None:
             return False
-        typed = box.inner_text(timeout=5000).strip()
+        try:
+            typed = box.inner_text(timeout=15000).strip()
+        except Exception:
+            typed = ""
         if snippet(text)[:25] not in snippet(typed):
             box.click()
             self.page.keyboard.press("Control+A")
@@ -810,7 +827,11 @@ class WhatsApp:
                 time.sleep(2)
                 return True
             b = self._box()
-            if i >= 2 and b is not None and not b.inner_text(timeout=3000).strip():
+            try:
+                empty = b is not None and not b.inner_text(timeout=5000).strip()
+            except Exception:
+                empty = False
+            if i >= 2 and empty:
                 time.sleep(2)
                 return True
         return False
@@ -986,10 +1007,21 @@ def norm(text):
     return re.sub(r"\s+", " ", text or "").strip().lower()
 
 
+class ChatUnreadable(Exception):
+    """The chat could not be read completely, so we can't be sure the message isn't there already."""
+
+
 def text_in_chat(wa, text):
-    """True if this exact message (first 60 characters) is already one of our sent messages in the open chat."""
+    """True if this exact message (first 60 characters) is already one of our sent messages in the open chat.
+    Raises ChatUnreadable if part of the chat could not be read twice in a row (then nothing is sent)."""
     needle = norm(text)[:60]
-    return any(way == "out" and needle in norm(t) for way, t in wa.messages())
+    for _ in range(2):
+        if any(way == "out" and needle in norm(t) for way, t in wa.messages()):
+            return True
+        if not getattr(wa, "partial", False):
+            return False
+        time.sleep(3)
+    raise ChatUnreadable("chat did not load fully")
 
 
 def do_job(wa, job, state):
@@ -1035,7 +1067,12 @@ def do_job(wa, job, state):
             return False
         state.setdefault("known_in", {})[lead["id"]] = [snippet(t) for t in incoming[-20:]]
     wa.wait_loaded()
-    if text_in_chat(wa, text):
+    try:
+        already = text_in_chat(wa, text)
+    except ChatUnreadable:
+        fail(lead, state, "chat did not load fully, NOT sent (tries again later)")
+        return False
+    if already:
         log(f"already in the chat (an earlier try did send): {lead['business']}")
     else:
         ok = wa.send_open(text)
@@ -1316,6 +1353,13 @@ def read_control(state):
              "Switch set to Pause in Notion. Nothing goes out until it is Run again." if paused
              else "Switch set to Run in Notion.")
     state["panel_paused"] = paused
+    phones = sorted(re.sub(r"\D", "", p) for p in re.split(r"[,;\n]+", _plain(pr.get("Test phones")) or "") if p.strip())
+    phones = ["92" + p[1:] if p.startswith("03") and len(p) == 11 else p for p in phones if len(p) >= 8]
+    if phones != state.get("notion_test_phones", []):
+        log(f"Test phones from Notion: {len(phones)}")
+        state["notion_test_phones"] = phones
+    NOTION_TEST_PHONES.clear()
+    NOTION_TEST_PHONES.update(phones)
     limit = _plain(pr.get("New per day"))
     limit = None if limit in ("", None) else max(0, int(limit))
     if limit != state.get("limit"):
@@ -1461,11 +1505,14 @@ def main():
     read_control(state)
     write_status(state, [], "Starting")
     leads = []
+    global STATUS_HOOK
+    STATUS_HOOK = lambda label: write_status(state, leads, label)  # noqa: E731
     wa = WhatsApp()
     new_version = stopped = False
     try:
         wa.ensure_login()
         log("Sender started.")
+        write_status(state, leads, "Logged in, loading leads")
         today_ramp = ramp_today(state, summary_day)
         ping("WhatsApp sender started", f"Today up to {today_ramp} new first messages in 2 batches per region, plus "
              f"follow-ups (day 2, 5, 10), 90-120 s apart.")
