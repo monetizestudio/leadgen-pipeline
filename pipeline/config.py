@@ -127,11 +127,23 @@ CITIES = {  # city -> (latitude, longitude) of the centre; search radius below
            "Dallas": (32.7767, -96.7970), "Miami": (25.7617, -80.1918), "Chicago": (41.8781, -87.6298),
            "Phoenix": (33.4484, -112.0740), "Atlanta": (33.7490, -84.3880), "San Diego": (32.7157, -117.1611),
            "Austin": (30.2672, -97.7431), "Denver": (39.7392, -104.9903), "Seattle": (47.6062, -122.3321),
-           "Charlotte": (35.2271, -80.8431), "Tampa": (27.9506, -82.4572)},
+           "Charlotte": (35.2271, -80.8431), "Tampa": (27.9506, -82.4572),
+           # 25 Dec 2026: every business in the 14 cities above had been checked, so the 23 Dec search found nobody
+           "Philadelphia": (39.9526, -75.1652), "Boston": (42.3601, -71.0589), "Washington": (38.9072, -77.0369),
+           "San Francisco": (37.7749, -122.4194), "San Jose": (37.3382, -121.8863), "Portland": (45.5152, -122.6784),
+           "Las Vegas": (36.1699, -115.1398), "Nashville": (36.1627, -86.7816), "Orlando": (28.5384, -81.3789),
+           "Minneapolis": (44.9778, -93.2650), "San Antonio": (29.4241, -98.4936), "Raleigh": (35.7796, -78.6382),
+           "Salt Lake City": (40.7608, -111.8910), "Sacramento": (38.5816, -121.4944),
+           "Columbus": (39.9612, -82.9988), "Kansas City": (39.0997, -94.5786)},
     "Canada": {"Toronto": (43.6532, -79.3832), "Vancouver": (49.2827, -123.1207), "Calgary": (51.0447, -114.0719),
                "Ottawa": (45.4215, -75.6972), "Edmonton": (53.5461, -113.4938), "Mississauga": (43.5890, -79.6441)},
     "Australia": {"Sydney": (-33.8688, 151.2093), "Melbourne": (-37.8136, 144.9631), "Brisbane": (-27.4698, 153.0251),
-                  "Perth": (-31.9505, 115.8605), "Adelaide": (-34.9285, 138.6007), "Gold Coast": (-28.0167, 153.4000)},
+                  "Perth": (-31.9505, 115.8605), "Adelaide": (-34.9285, 138.6007), "Gold Coast": (-28.0167, 153.4000),
+                  # 25 Dec 2026: the 6 cities above had run dry too
+                  "Canberra": (-35.2809, 149.1300), "Newcastle": (-32.9283, 151.7817),
+                  "Sunshine Coast": (-26.6500, 153.0667), "Geelong": (-38.1499, 144.3617),
+                  "Wollongong": (-34.4278, 150.8931), "Hobart": (-42.8821, 147.3272),
+                  "Cairns": (-16.9186, 145.7781), "Townsville": (-19.2590, 146.8169)},
 }
 SEARCH_RADIUS_M = 20000
 

@@ -142,7 +142,11 @@ def _ask_overpass(q, deadline):
             if r.status_code != 200:
                 errors.append(f"{server.split('/')[2]}: HTTP {r.status_code}")
                 break
-            return r.json()
+            try:
+                return r.json()
+            except ValueError:          # HTTP 200 with an error page instead of data: a busy server, ask the next
+                errors.append(f"{server.split('/')[2]}: no data in the answer")
+                break
     raise RuntimeError("; ".join(errors) or "no server answered")
 
 

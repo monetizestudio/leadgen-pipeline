@@ -95,7 +95,8 @@ def parse_listings(html, niche):
 
 
 AU_STATE = {"Sydney": "nsw", "Melbourne": "vic", "Brisbane": "qld", "Perth": "wa", "Adelaide": "sa",
-            "Gold Coast": "qld", "Canberra": "act", "Hobart": "tas", "Newcastle": "nsw"}
+            "Gold Coast": "qld", "Canberra": "act", "Hobart": "tas", "Newcastle": "nsw", "Sunshine Coast": "qld",
+            "Geelong": "vic", "Wollongong": "nsw", "Cairns": "qld", "Townsville": "qld"}
 OWN_HOSTS = ("thomsonlocal", "bluecatdigital", "truelocal", "yellow.com.au", "yellowpages", "thryv", "yp.com",
              "ypcdn") + SKIP_HOSTS
 
@@ -229,8 +230,9 @@ def businesses(country, city, pass_no=0):
             out += found
             got += len(found)
             time.sleep(config.DIRECTORY_DELAY_SEC)   # polite: one page every few seconds
-            if not found and country == "UAE":
-                break                           # past this category's last page (or all already seen)
+            if not found and country in ("UAE", "Australia"):
+                break                           # past this category's last page (or all already seen). True Local
+                                                # repeats the same businesses on every ?page=N (seen 25 Dec 2026)
         if not got and pass_no == 0 and 1 not in pages:   # short category: its later pages don't exist
             r = _get(category_url(country, city, slug, 1))
             if r is not None and r.status_code == 200:

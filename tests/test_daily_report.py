@@ -67,6 +67,12 @@ def test_quiet_day(monkeypatch):
         "LinkedIn: didn't run, laptop was off\n\nTomorrow: no WhatsApp")
 
 
+def test_search_that_ran_out_of_businesses_is_not_called_a_failure():
+    from pipeline import find
+    assert dr.search_note([page(Channel="Directories find", Result="Partial", Notes=find.RAN_DRY + ": add cities")]) \
+        == " (no new businesses left to check)"
+
+
 def test_plan():
     assert config.whatsapp_plan(dt.date(2026, 12, 28)) == "the whole cold-call list"
     assert config.whatsapp_plan(dt.date(2027, 1, 1)) == "" and config.whatsapp_plan(dt.date(2027, 1, 2)) == ""

@@ -95,6 +95,8 @@ def search_note(runs):
     results = [notion.read(r, "Result") for r in runs]
     if not results:
         return " (the search didn't run)"
+    if any((notion.read(r, "Notes") or "").startswith("No new businesses left") for r in runs):
+        return " (no new businesses left to check)"
     return " (the search failed)" if all(r == "Failed" for r in results) else ""
 
 

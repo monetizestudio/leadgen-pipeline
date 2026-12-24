@@ -144,6 +144,7 @@ class Region:
                   "had_contact": 0, "rejected": 0, "email": 0, "whatsapp": 0}
         self.rejects = {}
         self.errors = []
+        self.listed = 0          # businesses the map/directory returned, already checked ones included
 
     @property
     def short(self):
@@ -181,6 +182,7 @@ class Region:
             found = [b for b in found + web if not (b["website"] in have or have.add(b["website"]))]
             if not found:
                 continue
+            self.listed += len(found)
             fresh = mobile_first([b for b in found if b["website"] not in seen], country)
             print(f"{self.name}/{city} ({self.passes[0] // 1000} km): {len(found)} with websites "
                   f"({len(web)} from web search), {len(fresh)} new")
@@ -273,6 +275,7 @@ def found_since(region, night):
         {"property": "Date found", "date": {"on_or_after": night}}]}))
 
 
+RAN_DRY = "No new businesses left to check"      # the 9 PM report looks for this in the run's notes
 CONTINUE_FILE = "find_continue.txt"
 
 
@@ -344,9 +347,13 @@ def run(limit=None, only=None, round_no=0, night=None):
     found = sum(r.c["email"] + r.c["whatsapp"] for r in regions)
     wa = sum(r.c["whatsapp"] for r in regions)
     short = [r for r in regions if r.short]
-    result = "Done" if not short else ("Partial" if found else "Failed")
+    # 25 Dec 2026: "nothing new" is not a crash. The sources answered, but every business was checked before.
+    ran_dry = bool(total_need) and checked == 0 and any(r.listed for r in regions)
+    result = "Done" if not short else ("Partial" if found or ran_dry else "Failed")
     notes = f"{found}/{total_need} leads queued ({wa} WhatsApp) in {mins} min, {checked} businesses checked. " + \
         " | ".join(r.summary() for r in regions)
+    if ran_dry:
+        notes = f"{RAN_DRY}: add cities to config.CITIES. " + notes
     if out_of_time() and short:
         notes += " Stopped at the time/check limit."
         if config.WHATSAPP_ONLY and not limit and round_no + 1 < config.FIND_MAX_ROUNDS:
@@ -357,7 +364,7 @@ def run(limit=None, only=None, round_no=0, night=None):
     if round_no:
         notes = f"Round {round_no + 1}. " + notes
     notion.log_run(f"Directories find {dt.date.today()}", "Directories find", total_need, found, result, notes)
-    if total_need and checked == 0:
+    if total_need and checked == 0 and not ran_dry:
         raise RuntimeError("No businesses could be checked. " + notes)
 
 
