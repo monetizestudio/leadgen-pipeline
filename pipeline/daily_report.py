@@ -197,7 +197,7 @@ def main():
             return
     print(f"report for {day}, waiting {int(wait // 60)} min", flush=True)
     time.sleep(wait)
-    channel = alert.private_channel()
+    channel = notion.private_channel()
     text = build(day, private=bool(channel))
     ok = True if asked else alert.post(alert.body("Daily report", title(day), text, channel))
     now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")

@@ -185,6 +185,7 @@ def test_notify_emoji_title_is_json_safe(monkeypatch):
         return R()
 
     monkeypatch.setattr(notify.requests, "post", fake_post)
+    monkeypatch.setattr(notify.notion, "private_channel", lambda: "private")
     monkeypatch.setattr(config, "NTFY_TOPIC", "t")
     notify.push("📅 Zoom booked: Arc", "body", priority="urgent", tags="calendar")
     assert sent["title"].startswith("📅") and sent["priority"] == 5 and sent["tags"] == ["calendar"]
