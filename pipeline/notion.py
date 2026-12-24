@@ -74,6 +74,13 @@ def read(page, name):
     return p.get(t)
 
 
+# ---------- phone alerts ----------
+def private_channel():
+    """The private ntfy channel saved in the "Phone alerts" table (row with Status "Setting"), or ""."""
+    rows = query(config.ALERTS_DB, {"property": "Status", "select": {"equals": "Setting"}})
+    return (read(rows[0], "Message") or "").strip() if rows else ""
+
+
 # ---------- leads ----------
 def lead_exists(website, email):
     ors = []

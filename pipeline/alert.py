@@ -36,12 +36,6 @@ KINDS = {
 NAMES_PEOPLE = {"Needs you", "LinkedIn number", "Meeting booked"}
 
 
-def private_channel():
-    """The private ntfy channel saved in Notion, or "" if it isn't set up yet."""
-    rows = notion.query(config.ALERTS_DB, {"property": "Status", "select": {"equals": "Setting"}})
-    return (notion.read(rows[0], "Message") or "").strip() if rows else ""
-
-
 def body(kind, title="", message="", channel="", test=False):
     """The ntfy request for one alert."""
     priority, tag, fixed_title, fixed_message = KINDS[kind]
@@ -75,7 +69,7 @@ def send_waiting():
     """Send every waiting row, oldest first. Returns (sent, failed)."""
     rows = notion.query(config.ALERTS_DB, {"property": "Status", "select": {"equals": "To send"}})
     rows.sort(key=lambda p: p.get("created_time", ""))
-    channel = private_channel() if rows else ""
+    channel = notion.private_channel() if rows else ""
     sent = failed = 0
     for page in rows:
         kind = notion.read(page, "Kind")
@@ -94,7 +88,11 @@ def main():
     ap.add_argument("--kind", default="", help="send this kind's fixed text without reading Notion")
     kind = ap.parse_args().kind
     if kind and kind != "Waiting alerts":
-        if not post(body(kind)):
+        try:
+            channel = notion.private_channel()
+        except Exception:                   # Notion is down: the old channel still works as the backup
+            channel = ""
+        if not post(body(kind, channel=channel)):
             raise SystemExit(1)
         return
     sent, failed = send_waiting()

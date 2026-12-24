@@ -26,6 +26,16 @@ def test_no_lead_details_on_the_public_channel(monkeypatch):
     assert p["topic"] == "new" and "971" in p["message"]
 
 
+def test_backup_text_survives_notion_being_down(monkeypatch):
+    posted = []
+    monkeypatch.setattr(alert.config, "NTFY_TOPIC", "old")
+    monkeypatch.setattr(alert.notion, "private_channel", lambda: (_ for _ in ()).throw(OSError()))
+    monkeypatch.setattr(alert, "post", lambda b: posted.append(b) or True)
+    monkeypatch.setattr("sys.argv", ["alert", "--kind", "Laptop off"])
+    alert.main()
+    assert posted[0]["topic"] == "old" and posted[0]["title"] == "Open Chrome on your laptop"
+
+
 def test_waiting_rows_go_out_once_and_logs_stay_clean(monkeypatch, capsys):
     rows = [row("Meeting booked", "Meeting with Omar", "Tuesday 4 PM", test=True, created="2"),
             row("QR scan", "WhatsApp needs a new QR scan", "", created="1"), row("Nonsense", "x", "y", created="3")]

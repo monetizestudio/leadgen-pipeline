@@ -12,7 +12,7 @@ Auto-replies, out-of-office, bounces and "not interested" send NO ping at all (l
 """
 import requests
 
-from . import config
+from . import config, notion
 
 PRIORITY = {"min": 1, "low": 2, "default": 3, "high": 4, "urgent": 5, "max": 5}
 
@@ -32,6 +32,10 @@ def push(title, message, priority="default", tags=""):
     if not config.NTFY_TOPIC:
         print(f"[notify] {body['title']}: {body['message']}")
         return
+    try:
+        body["topic"] = notion.private_channel() or body["topic"]
+    except Exception as e:
+        print(f"[notify] private channel not readable: {type(e).__name__}")
     try:
         r = requests.post("https://ntfy.sh/", json=body, timeout=15)
         if r.status_code >= 400:
