@@ -1,46 +1,81 @@
+import datetime as dt
+
+from pipeline import config
 from pipeline import daily_report as dr
 
+DAY = dt.date(2026, 12, 29)
 
-def page(phone="", country="", **props):
-    p = {"WhatsApp": {"type": "phone_number", "phone_number": phone},
-         "Country": {"type": "select", "select": {"name": country} if country else None}}
+
+def page(phone="", **props):
+    p = {"WhatsApp": {"type": "phone_number", "phone_number": phone}}
     for k, v in props.items():
-        if isinstance(v, bool):
-            p[k] = {"type": "checkbox", "checkbox": v}
-        elif isinstance(v, (int, float)):
+        k = k.replace("_", " ")
+        if isinstance(v, (int, float)):
             p[k] = {"type": "number", "number": v}
         elif k.startswith("Date") or k == "Last touch":
             p[k] = {"type": "date", "date": {"start": v}}
+        elif k == "Notes":
+            p[k] = {"type": "rich_text", "rich_text": [{"plain_text": v}]}
         else:
             p[k] = {"type": "select", "select": {"name": v}}
     return {"properties": p}
 
 
+def fake_notion(monkeypatch, touched=(), replied=(), found=(), runs=(), due=()):
+    def query(db, f=None):
+        s = str(f)
+        if db == config.RUNS_DB:
+            return list(runs)
+        if "created_time" in s:
+            return list(found)
+        if "Next follow-up" in s:
+            return list(due)
+        return list(replied) if "Date replied" in s else list(touched)
+    monkeypatch.setattr(dr.notion, "query", query)
+
+
 def test_region_from_phone():
-    assert dr.region("+971501234567") == "UAE" and dr.region("0300 1234567") == "PK"
-    assert dr.region("+447700900123") == "UK" and dr.region("", "Australia") == "AU"
+    assert dr.region("+971501234567") == "UAE" and dr.region("0300 1234567") == "Pakistan"
+    assert dr.region("+447700900123") == "UK" and dr.region("", "Canada") == "US"
 
 
 def test_report_text(monkeypatch):
-    rows = {
-        "checked": [page(country="UK", **{"Had WhatsApp": True}), page(country="UAE", **{"Had WhatsApp": False})],
-        "Date found": [page("+447700900123")],
-        "Date contacted": [page("+923001234567"), page("+923001234568"), page("+971501234567")],
-        "Last touch": [page("+923001234569", Status="Contacted", Touches=2, **{"Date contacted": "2026-12-20"}),
-                       page("+923001234570", Status="Bounced")],
-        "Date replied": [],
-        "Queued": [page("+61412345678")],
-    }
+    d, before = "2026-12-29", "2026-12-24"
+    fake_notion(
+        monkeypatch,
+        touched=[page("+971501234567", Status="Contacted", Touches=1, Date_contacted=d, Last_touch=d),
+                 page("+923001234567", Status="Contacted", Touches=2, Date_contacted=before, Last_touch=d),
+                 page("+923001234568", Status="Replied", Touches=2, Date_contacted=before, Last_touch=d, Date_replied=d),
+                 page("+971501234568", Status="Dead", Touches=0, Last_touch=d),
+                 page("+971501234569", Status="Dead", Touches=4, Date_contacted=before, Last_touch=d)],
+        replied=[page()], found=[page("+447700900123"), page("+447700900124", Source="Excel")],
+        runs=[page(Channel="LinkedIn", Result="Done", Notes="Invites 15, new accepts 2, withdrawn 3, WhatsApp numbers 0"),
+              page(Channel="WhatsApp", Result="Done", Notes="Sent 3. Waiting for Azeem: Ali, Shoe Co; Sana.")],
+        due=[page()] * 14)
+    assert dr.build(DAY, private=True) == (
+        "WhatsApp sent: 3 (Pakistan 2, UAE 1)\nFailed: 1 (UAE 1)\nReplies: 1\nNew leads found: 1 (UK 1)\n"
+        "LinkedIn: 15 invites, 2 accepted\nWaiting for your reply: 2 (Ali, Shoe Co, Sana)\n\n"
+        "Tomorrow: up to 10 UAE leads, 10 follow-ups")
+    assert "Sana" not in dr.build(DAY) and "Waiting for your reply: 2" in dr.build(DAY)
 
-    def query(db, f=None):
-        if db == dr.config.CHECKED_DB:
-            return rows["checked"]
-        if "or" not in str(f) and "Queued" in str(f):
-            return rows["Queued"]
-        prop = f["and"][1]["property"]
-        return rows[prop]
-    monkeypatch.setattr(dr.notion, "query", query)
-    text = dr.build("2026-12-22")
-    assert "checked 2 (UAE 1, UK 1); with WhatsApp 1 (UK 1)" in text
-    assert "first messages 3 (PK 2, UAE 1); follow-ups 1 (PK 1)" in text
-    assert "Dead numbers (not counted) 1 (PK 1)" in text and "Queue left 1 (AU 1)" in text
+
+def test_quiet_day(monkeypatch):
+    fake_notion(monkeypatch, runs=[page(Channel="LinkedIn", Result="Failed", Notes="Invites 0. Reason: Chrome offline"),
+                                   page(Channel="Directories find", Result="Failed", Notes="0/16")])
+    assert dr.build(dt.date(2026, 12, 25)) == (
+        "WhatsApp sent: 0\nReplies: 0\nNew leads found: 0 (the search failed)\n"
+        "LinkedIn: didn't run, laptop was off\n\nTomorrow: no WhatsApp")
+
+
+def test_plan():
+    assert config.whatsapp_plan(dt.date(2026, 12, 28)) == "the whole cold-call list"
+    assert config.whatsapp_plan(dt.date(2027, 1, 1)) == "" and config.whatsapp_plan(dt.date(2027, 1, 2)) == ""
+    assert "US" in config.whatsapp_plan(dt.date(2027, 1, 8)) and "UK" in config.whatsapp_plan(dt.date(2027, 1, 4))
+
+
+def test_start_times():
+    at = lambda h, m=0: dt.datetime(2026, 12, 29, h, m, tzinfo=dr.HOME_TZ)  # noqa: E731
+    assert dr.plan_start(at(10)) == (None, 0)
+    assert dr.plan_start(at(17)) == (DAY, 4 * 3600)
+    assert dr.plan_start(at(22)) == (DAY, 0)
+    assert dr.plan_start(at(2)) == (dt.date(2026, 12, 28), 0)

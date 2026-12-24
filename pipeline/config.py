@@ -1,4 +1,5 @@
 """All settings for the Monetize Studio directory pipeline. Edit this file to change targets."""
+import datetime as dt
 import os
 import re
 
@@ -25,6 +26,23 @@ def redact(text):
 LEADS_DB = "41e3ff41f39f81bc9a1cc6646c5ba814"
 RUNS_DB = "41e3ff41f39f8162bed5f2011e55ae06"
 CHECKED_DB = "41e3ff41f39f814ea83dc87b7123cc2f"   # audit log: every business checked
+ALERTS_DB = "4403ff41f39f8186bbc0e7bbe2f4c5bf"    # every alert sent to Azeem's phone (pipeline/alert.py)
+
+# ---------- WhatsApp run plan (only for the "Tomorrow" line of the 9 PM report) ----------
+# The rules themselves are in the project file whatsapp/weekday-run/weekday-whatsapp-run.md. Change both together.
+COLD_CALL_DAY = dt.date(2026, 12, 28)
+
+
+def whatsapp_plan(day):
+    """Who gets first messages on this Karachi day, or "" when there is no run."""
+    if day < COLD_CALL_DAY or day == dt.date(2027, 1, 1) or day.weekday() > 4:
+        return ""
+    if day == COLD_CALL_DAY:
+        return "the whole cold-call list"
+    if day < dt.date(2027, 1, 1):
+        return "up to 10 UAE leads"
+    return "up to 10 US leads" if day.weekday() == 4 else "up to 10 leads (UAE, UK, Australia)"
+
 
 # ---------- WhatsApp only (Azeem, 4 Dec 2026) ----------
 # "We're completely stopping email. Only leads that have a WhatsApp number, and we only WhatsApp them."

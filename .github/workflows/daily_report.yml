@@ -1,26 +1,34 @@
-name: Daily WhatsApp report
+name: Daily report
 
-# 22 Dec 2026 (Azeem): one phone ping every morning with yesterday's numbers by region: leads the finder
-# checked/found with WhatsApp, first messages and follow-ups sent, dead numbers, replies, queue left.
-# 9:30 AM Karachi, after every region's send day has ended. No Claude. Logic: pipeline/daily_report.py.
+# One silent phone alert at 9 PM Karachi (16:00 UTC) with the day's numbers. No Claude. Logic: pipeline/daily_report.py.
+# GitHub starts scheduled runs 5 to 7 hours late, so it is started early four times. Each start waits for 9 PM,
+# a start that comes too early stops at once, and only the first one to finish sends the report.
 
 on:
   schedule:
-    - cron: "30 4 * * *"
+    - cron: "7 5 * * *"
+    - cron: "7 8 * * *"
+    - cron: "37 10 * * *"
+    - cron: "7 13 * * *"
   workflow_dispatch:
     inputs:
       day:
-        description: "YYYY-MM-DD (blank = yesterday)"
+        description: "Preview: YYYY-MM-DD saves that day's report in Notion without an alert (blank = normal run)"
         required: false
         default: ""
+
+concurrency:
+  group: daily-report-${{ github.event.inputs.day }}
+  cancel-in-progress: false
 
 jobs:
   report:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 355
     env:
       NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
       NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+      REPORT_DAY: ${{ github.event.inputs.day || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,4 +36,4 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
-      - run: python -m pipeline.daily_report --day "${{ github.event.inputs.day || '' }}"
+      - run: python -m pipeline.daily_report --day "$REPORT_DAY"

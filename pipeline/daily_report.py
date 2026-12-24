@@ -1,23 +1,33 @@
-"""Daily WhatsApp report to Azeem's phone (Azeem, 22 Dec 2026: "every single day: how many leads GitHub generated,
-how many WhatsApp numbers we collected, how many were available, and how many messages were sent, by region").
+"""The 9 PM report on Azeem's phone (25 Dec 2026): one silent alert a day, no Claude.
 
-Runs in GitHub Actions every morning at 9:30 AM Karachi (all regions' send days are over by then), no Claude.
-Reads Notion only, so it works whatever the laptop is doing, and sends one ntfy ping for YESTERDAY:
-- Lead finder (nightly GitHub search): businesses checked, how many had a WhatsApp number, new leads saved.
-- Laptop sender: first messages delivered, follow-ups, dead numbers (not on WhatsApp: never counted in the
-  target), replies, and the queue left. Region comes from the phone number.
+    WhatsApp sent: 20 (UAE 12, Pakistan 8)
+    Failed: 4 (UAE 4)
+    Replies: 5
+    New leads found: 28 (UAE 10, UK 9, Australia 9)
+    LinkedIn: 15 invites, 2 accepted
+    Waiting for your reply: 3 (names, only on the private channel)
+
+    Tomorrow: up to 10 UAE leads, 10 follow-ups
+
+GitHub starts scheduled runs 5 to 7 hours late, so daily_report.yml starts early several times a day. Each start
+waits here until 9 PM Karachi, and the row this writes in the Notion table "Phone alerts" stops a second report.
+Logs are public: print no report text.
 """
 import argparse
 import datetime as dt
 import re
+import time
 from zoneinfo import ZoneInfo
 
-from . import config, notify, notion
+from . import alert, config, notion
 
 HOME_TZ = ZoneInfo("Asia/Karachi")
-REGIONS = [("971", "UAE"), ("44", "UK"), ("61", "AU"), ("92", "PK"), ("1", "US")]
-ORDER = ["PK", "UAE", "UK", "US", "AU", "Other"]
-COUNTRY = {"UAE": "UAE", "UK": "UK", "US": "US", "Canada": "US", "Australia": "AU", "Pakistan": "PK"}
+REPORT_HOUR = 21
+MAX_WAIT_H = 5.5               # a GitHub job may run 6 hours; an earlier start than this leaves it to a later one
+PREFIXES = [("971", "UAE"), ("44", "UK"), ("61", "Australia"), ("92", "Pakistan"), ("1", "US")]
+ORDER = ["Pakistan", "UAE", "UK", "US", "Australia", "Other"]
+COUNTRY = {"UAE": "UAE", "UK": "UK", "US": "US", "Canada": "US", "Australia": "Australia", "Pakistan": "Pakistan"}
+NOT_ON_WHATSAPP = ("Dead", "Bounced")
 
 
 def region(phone, country=""):
@@ -26,61 +36,175 @@ def region(phone, country=""):
         digits = digits[2:]
     elif digits.startswith("03") and len(digits) == 11:
         digits = "92" + digits[1:]
-    for prefix, name in REGIONS:
+    for prefix, name in PREFIXES:
         if digits.startswith(prefix):
             return name
     return COUNTRY.get(country or "", "Other")
+
+
+def lead_region(page):
+    return region(notion.read(page, "WhatsApp"), notion.read(page, "Country"))
+
+
+def line(pages):
+    """"28 (UAE 10, UK 18)" for a list of lead pages."""
+    counts = {}
+    for p in pages:
+        r = lead_region(p)
+        counts[r] = counts.get(r, 0) + 1
+    parts = [f"{r} {counts[r]}" for r in ORDER if counts.get(r)]
+    return f"{len(pages)}" + (f" ({', '.join(parts)})" if parts else "")
 
 
 def _on(prop, day):
     return {"property": prop, "date": {"equals": day}}
 
 
-def count_by(rows, key):
-    out = {}
-    for r in rows:
-        k = key(r)
-        out[k] = out.get(k, 0) + 1
-    return out
+def _day(page, prop):
+    return (notion.read(page, prop) or "")[:10]
 
 
-def line(counts):
-    parts = [f"{r} {counts[r]}" for r in ORDER if counts.get(r)]
-    return f"{sum(counts.values())}" + (f" ({', '.join(parts)})" if parts else "")
-
-
-def build(day):
-    """The report text for one day (ISO date)."""
-    lead_region = lambda p: region(notion.read(p, "WhatsApp") or "", notion.read(p, "Country") or "")  # noqa: E731
-    checked = notion.query(config.CHECKED_DB, _on("Date", day))
-    chk_region = lambda p: COUNTRY.get(notion.read(p, "Country") or "", "Other")  # noqa: E731
-    had_wa = [p for p in checked if (p["properties"].get("Had WhatsApp") or {}).get("checkbox")]
+def whatsapp_counts(day):
+    """(sent, failed, replied) lead pages for one day."""
     wa = {"property": "Channel", "select": {"equals": "WhatsApp"}}
-    saved = notion.query(config.LEADS_DB, {"and": [wa, _on("Date found", day)]})
-    first = notion.query(config.LEADS_DB, {"and": [wa, _on("Date contacted", day)]})
-    touched = notion.query(config.LEADS_DB, {"and": [wa, _on("Last touch", day)]})
-    followups = [p for p in touched if (notion.read(p, "Status") == "Contacted" and (notion.read(p, "Touches") or 0) >= 2
-                                        and (notion.read(p, "Date contacted") or "")[:10] != day)]
-    dead_numbers = [p for p in touched if notion.read(p, "Status") == "Bounced"]
-    replies = notion.query(config.LEADS_DB, {"and": [wa, _on("Date replied", day)]})
-    queued = notion.query(config.LEADS_DB, {"and": [wa, {"property": "Status", "select": {"equals": "Queued"}}]})
-    d = dt.date.fromisoformat(day)
-    return (f"{d:%a %d %b}\n"
-            f"FINDER: checked {line(count_by(checked, chk_region))}; with WhatsApp {line(count_by(had_wa, chk_region))}; "
-            f"new leads saved {line(count_by(saved, lead_region))}.\n"
-            f"SENT: first messages {line(count_by(first, lead_region))}; follow-ups {line(count_by(followups, lead_region))}.\n"
-            f"Dead numbers (not counted) {line(count_by(dead_numbers, lead_region))}. "
-            f"Replies {line(count_by(replies, lead_region))}.\n"
-            f"Queue left {line(count_by(queued, lead_region))}.")
+    touched = notion.query(config.LEADS_DB, {"and": [wa, {"or": [_on("Date contacted", day), _on("Last touch", day)]}]})
+    replied = notion.query(config.LEADS_DB, {"and": [wa, _on("Date replied", day)]})
+    sent, failed = [], []
+    for p in touched:
+        status, touches = notion.read(p, "Status"), notion.read(p, "Touches") or 0
+        if status in NOT_ON_WHATSAPP:
+            if touches <= 1:           # later than that = no reply after every follow-up, not a failed number
+                failed.append(p)
+        elif _day(p, "Date contacted") == day:
+            sent.append(p)
+        elif touches >= 2 and (status == "Contacted" or _day(p, "Date replied") == day):
+            sent.append(p)             # follow-up
+    return sent, failed, replied
+
+
+def found_leads(start, end):
+    """Leads the nightly search saved between two moments (it runs after midnight, so dates alone mislead)."""
+    rows = notion.query(config.LEADS_DB, {"and": [
+        {"property": "Channel", "select": {"equals": "WhatsApp"}},
+        {"timestamp": "created_time", "created_time": {"on_or_after": start.isoformat()}},
+        {"timestamp": "created_time", "created_time": {"before": end.isoformat()}}]})
+    return [p for p in rows if (notion.read(p, "Source") or "Scraped") == "Scraped"]
+
+
+def search_note(runs):
+    results = [notion.read(r, "Result") for r in runs]
+    if not results:
+        return " (the search didn't run)"
+    return " (the search failed)" if all(r == "Failed" for r in results) else ""
+
+
+def linkedin_line(runs):
+    if not runs:
+        return "LinkedIn: didn't run"
+    notes = " ".join(notion.read(r, "Notes") or "" for r in runs)
+    if all(notion.read(r, "Result") == "Failed" for r in runs):
+        return "LinkedIn: didn't run, laptop was off" if "offline" in notes.lower() else "LinkedIn: stopped early"
+
+    def total(label):
+        return sum(int(n) for n in re.findall(rf"\b{label} (\d+)", notes, re.I))
+    text = f"LinkedIn: {total('invites')} invites, {total('new accepts')} accepted"
+    numbers = total("WhatsApp numbers")
+    return text + (f", {numbers} shared a number" if numbers else "")
+
+
+def waiting_line(runs, private):
+    """The WhatsApp run notes the leads whose chat was still unread: "Waiting for Azeem: A; B."."""
+    for r in runs:
+        m = re.search(r"Waiting for Azeem: ([^.\n]+)", notion.read(r, "Notes") or "")
+        names = [n.strip() for n in m.group(1).split(";") if n.strip() and n.strip().lower() != "none"] if m else []
+        if names:
+            shown = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+            return f"Waiting for your reply: {len(names)}" + (f" ({shown})" if private else "")
+    return ""
+
+
+def tomorrow_line(day, followups_due):
+    who = config.whatsapp_plan(day)
+    if not who:
+        return "Tomorrow: no WhatsApp"
+    if day == config.COLD_CALL_DAY or not followups_due:
+        return f"Tomorrow: {who}"
+    return f"Tomorrow: {who}, {min(followups_due, 10)} follow-ups"
+
+
+def build(day, private=False):
+    """The report text for one Karachi day."""
+    iso, tomorrow = day.isoformat(), day + dt.timedelta(days=1)
+    end = dt.datetime.combine(day, dt.time(REPORT_HOUR), HOME_TZ)
+    start = end - dt.timedelta(days=1)
+    sent, failed, replied = whatsapp_counts(iso)
+    found = found_leads(start, end)
+    runs = notion.query(config.RUNS_DB, {"and": [
+        {"timestamp": "created_time", "created_time": {"on_or_after": start.isoformat()}},
+        {"timestamp": "created_time", "created_time": {"before": end.isoformat()}}]})
+    by_channel = {c: [r for r in runs if notion.read(r, "Channel") == c]
+                  for c in ("Directories find", "LinkedIn", "WhatsApp")}
+    due = notion.query(config.LEADS_DB, {"and": [
+        {"property": "Channel", "select": {"equals": "WhatsApp"}},
+        {"property": "Status", "select": {"equals": "Contacted"}},
+        {"property": "Next follow-up", "date": {"on_or_before": tomorrow.isoformat()}}]})
+    lines = [f"WhatsApp sent: {line(sent)}"]
+    if failed:
+        lines.append(f"Failed: {line(failed)}")
+    lines += [f"Replies: {len(replied)}",
+              f"New leads found: {line(found)}" + ("" if found else search_note(by_channel["Directories find"])),
+              linkedin_line(by_channel["LinkedIn"])]
+    lines.append(waiting_line(by_channel["WhatsApp"], private))
+    return "\n".join(l for l in lines if l) + "\n\n" + tomorrow_line(tomorrow, len(due))
+
+
+def plan_start(now):
+    """(report day, seconds to wait) for a run starting now, or (None, 0) if a later start will do it."""
+    if now.hour < 6:                                    # started after midnight: yesterday's report is late
+        return now.date() - dt.timedelta(days=1), 0
+    wait = (now.replace(hour=REPORT_HOUR, minute=0, second=0, microsecond=0) - now).total_seconds()
+    if wait > MAX_WAIT_H * 3600:
+        return None, 0
+    return now.date(), max(wait, 0)
+
+
+def title(day):
+    return f"Report for {day:%a} {day.day} {day:%b}"
+
+
+def already_sent(day):
+    return bool(notion.query(config.ALERTS_DB, {"and": [
+        {"property": "Title", "title": {"equals": title(day)}},
+        {"property": "Kind", "select": {"equals": "Daily report"}},
+        {"property": "Status", "select": {"equals": "Sent"}}]}))
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--day", default="", help="YYYY-MM-DD (blank = yesterday, Karachi time)")
-    day = ap.parse_args().day or (dt.datetime.now(HOME_TZ).date() - dt.timedelta(days=1)).isoformat()
-    text = build(day)
-    print(text)
-    notify.fyi("📊 WhatsApp daily report", text)
+    ap.add_argument("--day", default="", help="YYYY-MM-DD: build this day now, save it in Notion, don't alert")
+    asked = ap.parse_args().day
+    if asked:
+        day, wait = dt.date.fromisoformat(asked), 0
+    else:
+        day, wait = plan_start(dt.datetime.now(HOME_TZ))
+        if not day:
+            print("too early, a later start sends today's report")
+            return
+        if already_sent(day):
+            print("already sent")
+            return
+    print(f"report for {day}, waiting {int(wait // 60)} min", flush=True)
+    time.sleep(wait)
+    channel = alert.private_channel()
+    text = build(day, private=bool(channel))
+    ok = True if asked else alert.post(alert.body("Daily report", title(day), text, channel))
+    now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    notion._req("POST", "/pages", json={"parent": {"database_id": config.ALERTS_DB}, "properties": {
+        "Title": notion.title(("Preview, not sent: " if asked else "") + title(day)), "Message": notion.text(text),
+        "Kind": notion.select("Daily report"), "Test": {"checkbox": bool(asked)},
+        "Status": notion.select("Sent" if ok else "Failed"), "Sent at": {"date": {"start": now}}}})
+    if not ok:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
