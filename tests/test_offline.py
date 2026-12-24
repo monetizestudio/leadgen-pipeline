@@ -810,3 +810,75 @@ def test_continuation_rounds_read_further_pages():
     finally:
         directory.ROUND = 0
     assert not set(first) & set(nxt)
+
+
+def test_map_server_error_page_tries_the_next_server(monkeypatch):
+    """21-23 Dec 2026: a busy server answered HTTP 200 with an error page and the whole city was lost."""
+    asked = []
+
+    class R:
+        status_code = 200
+
+        def __init__(self, ok):
+            self.ok = ok
+
+        def json(self):
+            if not self.ok:
+                raise ValueError("Expecting value: line 1 column 1 (char 0)")
+            return {"elements": []}
+
+    def fake_post(url, **kw):
+        asked.append(url)
+        return R(len(asked) > 1)
+    monkeypatch.setattr(scrape.requests, "post", fake_post)
+    assert scrape._ask_overpass("q", scrape.time.time() + 60) == {"elements": []}
+    assert asked == scrape.OVERPASS_SERVERS[:2]
+
+
+def _run_find(monkeypatch, search):
+    """One WhatsApp night for the US where `search` stands in for the map; returns the logged runs."""
+    logged = []
+    monkeypatch.setattr(config, "WHATSAPP_ONLY", True)
+    monkeypatch.setattr(config, "SOURCES", ["map"])
+    monkeypatch.setattr(find, "queued_ready", lambda *a: 0)
+    monkeypatch.setattr(find, "checked_before", lambda: {"https://arc.com"})
+    monkeypatch.setattr(find.scrape, "overpass_businesses", search)
+    monkeypatch.setattr(find.notion, "log_run", lambda *a: logged.append(a))
+    return logged
+
+
+def test_night_with_nothing_new_is_not_a_crash(monkeypatch):
+    logged = _run_find(monkeypatch, lambda *a: [{"name": "Arc", "website": "https://arc.com", "osm_whatsapp": []}])
+    find.run(only="na")
+    assert logged[0][4] == "Partial" and logged[0][5].startswith(find.RAN_DRY)
+
+
+def test_night_with_every_source_down_still_fails(monkeypatch):
+    import pytest
+
+    def down(*a):
+        raise RuntimeError("HTTP 502")
+    logged = _run_find(monkeypatch, down)
+    with pytest.raises(RuntimeError, match="No businesses could be checked"):
+        find.run(only="na")
+    assert logged[0][4] == "Failed"
+
+
+def test_australian_directory_stops_when_pages_repeat(monkeypatch):
+    from pipeline import directory
+    asked = []
+
+    class R:
+        status_code, text = 200, ""
+    monkeypatch.setattr(directory, "_blocked", set())
+    monkeypatch.setattr(directory, "_get", lambda url: asked.append(url) or R())
+    monkeypatch.setattr(directory.time, "sleep", lambda s: None)
+    monkeypatch.setitem(directory.PARSERS, "Australia", lambda html, niche: [{"website": f"https://{niche}.au"}])
+    monkeypatch.setitem(config.DIRECTORY_CATEGORIES, "Australia", [("architects", "Architecture")])
+    assert len(directory.businesses("Australia", "Geelong")) == 1
+    assert len(asked) == 2 and "geelong-vic" in asked[0]
+
+
+def test_every_australian_city_has_a_state():
+    from pipeline import directory
+    assert set(config.CITIES["Australia"]) <= set(directory.AU_STATE)
