@@ -3,7 +3,7 @@ import re, time, requests
 from bs4 import BeautifulSoup
 from pipeline import directory as d
 def get(u):
-    time.sleep(4)
+    time.sleep(3)
     r = requests.get(u, headers=d.UA, timeout=30)
     return r
 def show(label, u, parser, base):
@@ -11,7 +11,7 @@ def show(label, u, parser, base):
     s = {b["website"] for b in parser(r.text, "x")} if r.status_code == 200 else set()
     print(f"{label:22} HTTP {r.status_code} len {len(r.text)} businesses {len(s)} new vs first page {len(s-base)} redirected {r.url != u}")
     return s, r
-for slug, city in (("architects", "sydney-nsw"), ("kitchen-renovations", "perth-wa"), ("kitchen-renovations", "newcastle-nsw"), ("architects", "canberra-act")):
+for slug, city in (("architects", "sydney-nsw"),):
     b = f"https://www.truelocal.com.au/find/{slug}/{city}"
     base, r = show("AU " + city, b, d.parse_truelocal, set())
     soup = BeautifulSoup(r.text, "html.parser")
@@ -22,6 +22,8 @@ for slug, city in (("architects", "sydney-nsw"), ("kitchen-renovations", "perth-
     print("  total shown:", m.group(0) if m else None)
     for q in ("?page=2", "?page=3", "/2", "/page/2", "?p=2", "?pg=2", "?pageNumber=2", "?start=25", "?offset=25"):
         show("  " + q, b + q, d.parse_truelocal, base)
+for c in ("newcastle-nsw", "canberra-act", "hobart-tas"):
+    show("AU " + c, f"https://www.truelocal.com.au/find/architects/{c}", d.parse_truelocal, set())
 b = "https://www.thomsonlocal.com/search/architects/leeds"
 base, _ = show("UK leeds", b, d.parse_thomson, set())
 for q in ("?page=2", "?page=3"):
