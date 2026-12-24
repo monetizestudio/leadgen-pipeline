@@ -141,15 +141,16 @@ def run(month=None, dry=False):
     month_txt = summarize(leads, linkedin, runs, start, end, today)
     total_txt = summarize(leads, linkedin, runs, PLAN_START, end, today)
     text = f"{month}:\n{month_txt}\n\nSince {PLAN_START:%d %b %Y}:\n{total_txt}"
-    print(text)
     if dry:
+        print(text)
         return text
     sent = int(re.search(r"WhatsApp: (\d+)", month_txt).group(1))
     notion._req("POST", "/pages", json={"parent": {"database_id": RUNS_DB}, "properties": {
         "Run": notion.title(f"Monthly scorecard {month}"), "Channel": notion.select("Monthly scorecard"),
         "Date": notion.date(end - dt.timedelta(days=1)), "Done": {"number": sent}, "Result": notion.select("Done"),
         "Notes": notion.text(text)}})
-    notify.push(f"📊 Lead gen scorecard {month}", text[:1000], priority="default")
+    # short and silent; the names and details stay in Notion (this repo's logs and ntfy channel are public)
+    notify.fyi(f"📊 Scorecard for {month}", month_txt.split("\n")[0] + "\nThe full scorecard is in Notion, Daily Runs.")
     return text
 
 

@@ -12,7 +12,7 @@ import datetime as dt
 import time
 import traceback
 
-from . import ai, config, directory, messages, notion, notify, scrape, send
+from . import ai, config, directory, messages, notion, scrape, send
 
 
 def region_cities(region, day=None):
@@ -357,16 +357,6 @@ def run(limit=None, only=None, round_no=0, night=None):
     if round_no:
         notes = f"Round {round_no + 1}. " + notes
     notion.log_run(f"Directories find {dt.date.today()}", "Directories find", total_need, found, result, notes)
-    per = ", ".join(f"{r.name.upper()} {r.c['email'] + r.c['whatsapp']}/{r.need}" for r in regions)
-    if config.WHATSAPP_ONLY:
-        per = ", ".join(f"{r.name.upper()} {r.c['whatsapp']}" for r in regions)
-        waiting = sum(queued_ready(r.name, "WhatsApp") for r in regions)
-        notify.fyi(f"📱 {wa} new WhatsApp leads found" + (f" (round {round_no + 1})" if round_no else ""),
-                   f"Tonight: {per}. {waiting} WhatsApp leads now waiting for "
-                   f"the bulk sender. {checked} businesses checked in {mins} min.", tags="mag")
-    else:
-        notify.fyi("Directories: leads found", f"{found}/{total_need} leads queued, {wa} of them WhatsApp ({per}). "
-                   f"{checked} businesses checked in {mins} min.", tags="mag")
     if total_need and checked == 0:
         raise RuntimeError("No businesses could be checked. " + notes)
 
@@ -383,11 +373,8 @@ def main():
     except Exception as e:
         traceback.print_exc()
         if "No businesses could be checked" not in str(e):  # that case is already logged above
-            try:
-                notion.log_run(f"Directories find {dt.date.today()}", "Directories find", 0, 0,
-                               "Failed", f"Error: {config.redact(e)[:500]}")
-            finally:
-                notify.fyi("⚠️ Lead search crashed (Claude will check)", "Nothing for you to do. " + config.redact(e)[:250], tags="warning")
+            notion.log_run(f"Directories find {dt.date.today()}", "Directories find", 0, 0,
+                           "Failed", f"Error: {config.redact(e)[:500]}")
         raise
 
 
