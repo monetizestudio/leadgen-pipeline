@@ -103,12 +103,15 @@ def search_note(runs):
 def linkedin_line(runs):
     if not runs:
         return "LinkedIn: didn't run"
-    notes = " ".join(notion.read(r, "Notes") or "" for r in runs)
+    all_notes = [notion.read(r, "Notes") or "" for r in runs]
+    notes = " ".join(all_notes)
     if all(notion.read(r, "Result") == "Failed" for r in runs):
         return "LinkedIn: didn't run, laptop was off" if "offline" in notes.lower() else "LinkedIn: stopped early"
 
     def total(label):
-        return sum(int(n) for n in re.findall(rf"\b{label} (\d+)", notes, re.I))
+        # only the first number in each row: later free text can say "pending invites 63"
+        found = [re.search(rf"\b{label} (\d+)", n, re.I) for n in all_notes]
+        return sum(int(m.group(1)) for m in found if m)
     text = f"LinkedIn: {total('invites')} invites, {total('new accepts')} accepted"
     numbers = total("WhatsApp numbers")
     return text + (f", {numbers} shared a number" if numbers else "")

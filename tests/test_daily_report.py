@@ -49,7 +49,7 @@ def test_report_text(monkeypatch):
                  page("+971501234568", Status="Dead", Touches=0, Last_touch=d),
                  page("+971501234569", Status="Dead", Touches=4, Date_contacted=before, Last_touch=d)],
         replied=[page()], found=[page("+447700900123"), page("+447700900124", Source="Excel")],
-        runs=[page(Channel="LinkedIn", Result="Done", Notes="Invites 15, new accepts 2, withdrawn 3, WhatsApp numbers 0"),
+        runs=[page(Channel="LinkedIn", Result="Done", Notes="Invites 15, new accepts 2, withdrawn 3, WhatsApp numbers 0. Pending invites 63 -> 25. Invites by country: US 6"),
               page(Channel="WhatsApp", Result="Done", Notes="Sent 3. Waiting for Azeem: Ali, Shoe Co; Sana.")],
         due=[page()] * 14)
     assert dr.build(DAY, private=True) == (
