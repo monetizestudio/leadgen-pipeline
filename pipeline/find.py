@@ -1,6 +1,6 @@
 """Nightly run: keep every region (Australia, UAE, UK, US) stocked with qualified leads.
 
-WhatsApp comes first: each region's WhatsApp queue is topped up to WA_QUEUE_PER_REGION, checking as many
+WhatsApp comes first: each region's WhatsApp queue is topped up to config.wa_queue_per_region, checking as many
 businesses as it takes. A business with only an email is put aside. When WhatsApp is done, the email part tops up
 each region's email queue (EMAIL_QUEUE_PER_REGION) with the ones put aside, tonight's and earlier nights', and
 every one of them gets a thorough WhatsApp search first (scrape.deep_whatsapp).
@@ -15,7 +15,7 @@ import datetime as dt
 import time
 import traceback
 
-from . import ai, config, directory, messages, notion, scrape
+from . import ai, config, directory, messages, notion, scrape, send
 
 
 def region_cities(region, day=None):
@@ -59,34 +59,45 @@ def queued_ready(region, channel=None):
          {"property": "Outreach day", "date": {"is_empty": True}}]
     if channel:
         f.append({"property": "Channel", "select": {"equals": channel}})
-    return len(notion.query(config.LEADS_DB, {"and": f}))
+    rows = notion.query(config.LEADS_DB, {"and": f})
+    # top brands waiting for the hand search can't be emailed yet, so they are no stock
+    return sum(not send.held(p) for p in rows) if channel == "Email" else len(rows)
 
 
+OLD_MIN_SCORE, OLD_MIN_UNTIL = 6, "2026-12-28"      # the bar before Azeem lowered it to 4
 EMAIL_ONLY = "Email only"      # start of the audit reason for a business that had an email but no WhatsApp
 
 
 def checked_before():
     """(websites checked on an earlier night, businesses that only had an email).
 
-    AI errors are left out, so they are tried again. The second list is the stock for the email part of the night:
+    AI errors are left out, so they are tried again. Brands dropped for a score of 4 or 5 (the bar was 6 until
+    28 December) join the second list, at its end, if they had an email. The second list is the stock for the email part of the night:
     from 4 to 28 December every business without a WhatsApp number was only logged and skipped."""
     try:
         rows = notion.query(config.CHECKED_DB)
     except Exception as e:  # never let this stop the night: worst case we re-check some businesses
         print(f"[find] could not read Checked Businesses: {config.redact(e)[:120]}")
         return set(), []
-    seen, email_only = set(), {}
+    seen, email_only, low = set(), {}, {}
     for p in rows:
         url, res = notion.read(p, "Website"), notion.read(p, "Result")
         if not url or res == "AI error":
             continue
+        biz = {"name": notion.read(p, "Business"), "website": url, "niche": notion.read(p, "Niche"), "osm_email": "",
+               "osm_whatsapp": [], "country": notion.read(p, "Country"), "city": notion.read(p, "City")}
         if (notion.read(p, "Reason") or "").startswith(EMAIL_ONLY):
-            email_only.setdefault(url, {
-                "name": notion.read(p, "Business"), "website": url, "niche": notion.read(p, "Niche"), "osm_email": "",
-                "osm_whatsapp": [], "country": notion.read(p, "Country"), "city": notion.read(p, "City")})
+            email_only.setdefault(url, biz)
+        elif (res == "Low score" and config.MIN_FIT_SCORE <= (notion.read(p, "Fit score") or 0) < OLD_MIN_SCORE
+              and notion.read(p, "Had email") and (notion.read(p, "Date") or "")[:10] <= OLD_MIN_UNTIL):
+            low.setdefault(url, biz)
         else:
             seen.add(url)
-    return seen | set(email_only), [b for url, b in email_only.items() if url not in seen]
+    stock = {**low, **email_only}
+    again = [b for url, b in email_only.items() if url not in seen] + \
+        [b for url, b in low.items() if url not in seen and url not in email_only]
+    print(f"{len(low)} businesses dropped earlier for a score of 4 or 5 are looked at again")
+    return seen | set(stock), again
 
 
 def mobile_first(businesses, country):
@@ -199,7 +210,7 @@ class Region:
              f"{c['cities']} cities > {c['found']} businesses > {c['checked']} checked > "
              f"{c['had_contact']} had contact ({c.get('directory', 0)} from the directory, {c.get('web', 0)} from web search). Rejected: {rej}; no contact {c['no_contact']}, "
              f"thin {c['thin']}, already in Leads {c['duplicate']}, email-only {c.get('no_whatsapp', 0)}, "
-             f"WhatsApp found by the thorough search {c.get('deep', 0)}.")
+             f"WhatsApp found by the thorough search {c.get('deep', 0)}, top brands for the hand search {c.get('hand', 0)}.")
         if self.errors:
             s += f" Cities failed: {len(self.errors)} (e.g. {self.errors[0]})"
         return s
@@ -257,6 +268,10 @@ def check_one(reg, country, city, biz, seen, email_part=False):
     res = ai.qualify(lead, site["text"])
     label, reason = ai.verdict(res)
     score = int(res.get("fit_score", 0) or 0) if res else None
+    if label == "Qualified" and score < config.MIN_WHATSAPP_SCORE:     # 4 or 5: email only
+        site["whatsapp"] = []
+        if not has_e or not config.EMAIL_ON:
+            label, reason = "Low score", f"Score {score} is email only, and there is no email address. {reason}"
     notion.log_checked(lead, label, reason, has_e, has_w, score)
     if label != "Qualified":
         c["rejected"] += 1
@@ -264,6 +279,9 @@ def check_one(reg, country, city, biz, seen, email_part=False):
         return
     props, channel = build_props(lead, res, site)
     notion.create_lead(props)
+    if channel == "Email" and score >= config.HAND_SEARCH_SCORE:
+        c["hand"] = c.get("hand", 0) + 1       # waits for the hand search, so it is no email stock yet
+        return
     c["email" if channel == "Email" else "whatsapp"] += 1
     print(f"[{reg.name}] lead via {channel}: {c['whatsapp']}/{reg.need} WhatsApp, {c['email']}/{reg.email_need} email")
 
@@ -280,7 +298,7 @@ def run(limit=None, only=None, round_no=0, night=None):
     for name in config.REGIONS:
         ready_wa, ready_email = queued_ready(name, "WhatsApp"), queued_ready(name, "Email")
         on = not only or name == only
-        need = max(0, config.WA_QUEUE_PER_REGION - ready_wa) if on else 0
+        need = max(0, config.wa_queue_per_region(dt.date.today()) - ready_wa) if on else 0
         email_need = max(0, config.EMAIL_QUEUE_PER_REGION - ready_email) if on and config.EMAIL_ON else 0
         regions.append(Region(name, need, email_need))
         print(f"{name}: {ready_wa} WhatsApp + {ready_email} email leads ready, need {need} WhatsApp + {email_need} email")
@@ -327,7 +345,13 @@ def run(limit=None, only=None, round_no=0, night=None):
     def out_of_time():
         return (time.time() - started) / 60 > config.WA_FIND_TIME_LIMIT_MIN or checked >= config.WA_MAX_CANDIDATES
 
-    search(lambda r: r.short, False, out_of_time)
+    def whatsapp_time_up():
+        # leave the email part its time, also on nights when the WhatsApp queues can't be filled
+        reserve = config.EMAIL_FIND_LIMIT_MIN if any(r.email_need for r in regions) else 0
+        return out_of_time() or (time.time() - started) / 60 > config.WA_FIND_TIME_LIMIT_MIN - reserve
+
+    search(lambda r: r.short, False, whatsapp_time_up)
+    wa_unfinished = whatsapp_time_up()
     if not out_of_time():
         email_started = time.time()
 
@@ -354,7 +378,7 @@ def run(limit=None, only=None, round_no=0, night=None):
         " | ".join(r.summary() for r in regions)
     if ran_dry:
         notes = f"{RAN_DRY}: add cities to config.CITIES. " + notes
-    if out_of_time() and short:
+    if (out_of_time() or wa_unfinished) and short:
         notes += " Stopped at the time/check limit."
         if not limit and round_no + 1 < config.FIND_MAX_ROUNDS:
             # keep going: find.yml starts round N+1 right away (same night, next directory pages)

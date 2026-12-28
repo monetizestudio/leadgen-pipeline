@@ -57,10 +57,24 @@ WA_MAX_CANDIDATES = 8000      # businesses checked per run (no real cap: keep go
 # WhatsApp plan v2 (Azeem, 21 Dec 2026): the laptop sender sends up to 50 new a day (ramp 20/35/50) shared by
 # all regions, about 12 per region at full speed. The finder now runs EVERY night and tops the unsent WhatsApp
 # queue of each region up to this (about 2-3 days of stock), so the queue never runs dry.
-WA_QUEUE_PER_REGION = 30
+# Azeem, 28 Dec 2026: "every day there should be 20 WhatsApp numbers of foreign regions", growing with the 35 and 50
+# messages a day of the weekly plan. The WhatsApp run works on one to three regions a day, so each region needs more.
+def wa_queue_per_region(day):
+    """Unsent WhatsApp leads the nightly search keeps ready per region."""
+    return 30 if day < dt.date(2027, 1, 4) else 40 if day < dt.date(2027, 1, 11) else 55
+
+
 EMAIL_QUEUE_PER_REGION = 30   # unsent email leads the nightly search keeps ready per region
 EMAIL_FIND_LIMIT_MIN = 120    # the email part of the night runs after the WhatsApp part, for at most this long
-MIN_FIT_SCORE = 6             # 1-10, AI fit score needed to qualify
+# Which channel a brand gets, by AI fit score 1-10 (Azeem, 28 Dec 2026: "4 to 8 email, 6 to 10 WhatsApp"):
+#   9-10  WhatsApp. No number found: the lead waits (send.held) until Claude has searched LinkedIn, Instagram, Facebook
+#         and TikTok by hand and written HAND_SEARCHED in Fit notes. Only then it gets an email.
+#   6-8   WhatsApp if there is a number, otherwise email.
+#   4-5   email only, never WhatsApp.      Below 4: dropped.
+MIN_FIT_SCORE = 4
+MIN_WHATSAPP_SCORE = 6
+HAND_SEARCH_SCORE = 9
+HAND_SEARCHED = re.compile(r"Hand search \d{4}-\d\d-\d\d: no WhatsApp", re.I)
 CITY_CHUNK = 60               # businesses checked in one city before giving the next region a turn
 SEND_DELAY_SEC = (60, 120)    # random pause between emails: 1-2 minutes
 
