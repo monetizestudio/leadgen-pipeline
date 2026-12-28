@@ -55,8 +55,10 @@ def tonight_cities():
 def queued_ready(region, channel=None):
     """Leads of this region still waiting for their first message (on one channel)."""
     f = [{"or": [{"property": "Country", "select": {"equals": c}} for c in config.REGIONS[region]]},
-         {"property": "Status", "select": {"equals": "Queued"}},
-         {"property": "Outreach day", "date": {"is_empty": True}}]
+         {"property": "Status", "select": {"equals": "Queued"}}]
+    # An Outreach day on a queued WhatsApp lead is an old plan that never went out: that person still waits.
+    if channel != "WhatsApp":
+        f.append({"property": "Outreach day", "date": {"is_empty": True}})
     if channel:
         f.append({"property": "Channel", "select": {"equals": channel}})
     rows = notion.query(config.LEADS_DB, {"and": f})
