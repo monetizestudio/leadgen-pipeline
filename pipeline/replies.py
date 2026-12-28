@@ -446,7 +446,8 @@ def handle_reply(box, page, msg, sender, body, counts):
 
 FRESH_DAYS = 3
 HOME_TZ = ZoneInfo("Asia/Karachi")
-ACTIVE = ("Contacted", "Replied", "Interested", "Later")
+# Dead first, so another row with the same address wins. A late yes after the last follow-up still counts.
+ACTIVE = ("Dead", "Contacted", "Replied", "Interested", "Later")
 
 
 def _where(page):

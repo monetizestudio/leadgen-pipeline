@@ -401,7 +401,7 @@ def test_possessive_and_no_links_in_first_email():
     subject, body = messages.first_email(f, "Remodeling")
     assert subject == "CLAMROC Constructions' projects"
     assert "Constructions's" not in body and "http" not in body
-    for tpl in list(config.EMAIL_1.values()) + [config.EMAIL_2, config.EMAIL_3, config.WHATSAPP_1]:
+    for tpl in list(config.EMAIL_1.values()) + [config.EMAIL_2, config.EMAIL_3, config.EMAIL_4, config.WHATSAPP_1]:
         assert "http" not in tpl and "{company}'s" not in tpl
 
 

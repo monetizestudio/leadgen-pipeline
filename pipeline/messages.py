@@ -69,7 +69,7 @@ def first_email(f, niche):
 
 
 def followup_email(f, touch):
-    tpl = config.EMAIL_2 if touch == 2 else config.EMAIL_3
+    tpl = {2: config.EMAIL_2, 3: config.EMAIL_3, 4: config.EMAIL_4}[touch]
     return tpl.format(**f)
 
 

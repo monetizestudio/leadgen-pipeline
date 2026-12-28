@@ -329,7 +329,10 @@ AUDIT_AS_PDF = False
 
 EMAIL_2 = ("Hi {first_name}, did my note about {company} reach you? Just reply \"yes\" and I'll send you some of our "
            "videos, so you can see what we could make for {company}.\n\n{sender}")
-EMAIL_3 = ("Hi {first_name}, last note from me about {company}. If videos aren't a priority right now, no problem at all. "
+EMAIL_3 = ("Hi {first_name}, one more thought on {company}. People like to see who they will be dealing with before they "
+           "get in touch, and a short video of your team shows them that. Want to see some of our videos first? Just reply "
+           "\"yes\".\n\n{sender}")
+EMAIL_4 = ("Hi {first_name}, last note from me about {company}. If videos aren't a priority right now, no problem at all. "
            "If that changes for {company}, I'm a reply away.\n\n{sender}")
 
 # 4 Dec 2026 (Azeem's personal number for now): short, human, ends with a question that makes "no" easy.
@@ -339,7 +342,10 @@ WHATSAPP_1 = ("Hi {first_name}, Azeem here from Monetize Studio. {observation} W
               "more enquiries be useful, or is it not a priority right now?")
 # Opt-out (30 Nov): people who block or report a cold message get a number banned; the "not a priority" question is the easy out.
 
-FOLLOWUP_GAP_DAYS = {2: 3, 3: 4}   # touch number -> days after previous touch
+# Touch number -> days after the previous email: day 3, day 7 and day 14 (Azeem, 28 Dec 2026: three follow-ups, then an
+# email lead can be forgotten. WhatsApp leads never are: they are kept for later offers).
+FOLLOWUP_GAP_DAYS = {2: 3, 3: 4, 4: 7}
+DROP_AFTER_DAYS = 7                   # no reply this many days after the last follow-up: Status Dead
 
 
 def region_today(region):
