@@ -55,7 +55,7 @@ def test_report_text(monkeypatch):
     assert dr.build(DAY, private=True) == (
         "WhatsApp sent: 3 (Pakistan 2, UAE 1)\nFailed: 1 (UAE 1)\nReplies: 1\nNew leads found: 1 (UK 1)\n"
         "LinkedIn: 15 invites, 2 accepted\nWaiting for your reply: 2 (Ali, Shoe Co, Sana)\n\n"
-        "Tomorrow: up to 10 UAE leads, 10 follow-ups")
+        "Tomorrow: up to 20 new people, 10 follow-ups")
     assert "Sana" not in dr.build(DAY) and "Waiting for your reply: 2" in dr.build(DAY)
 
 
@@ -74,9 +74,10 @@ def test_search_that_ran_out_of_businesses_is_not_called_a_failure():
 
 
 def test_plan():
-    assert config.whatsapp_plan(dt.date(2026, 12, 28)) == "the whole cold-call list"
-    assert config.whatsapp_plan(dt.date(2027, 1, 1)) == "" and config.whatsapp_plan(dt.date(2027, 1, 2)) == ""
-    assert "US" in config.whatsapp_plan(dt.date(2027, 1, 8)) and "UK" in config.whatsapp_plan(dt.date(2027, 1, 4))
+    plan = lambda *d: config.whatsapp_plan(dt.date(*d))  # noqa: E731
+    assert plan(2026, 12, 31) == "up to 20 new people" and plan(2027, 1, 4) == "up to 35 new people"
+    assert plan(2027, 1, 8) == "up to 35 new US leads" and plan(2027, 2, 1) == "up to 50 new people"
+    assert plan(2027, 1, 1) == "" and plan(2027, 1, 2) == ""
 
 
 def test_start_times():

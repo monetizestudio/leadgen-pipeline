@@ -1,4 +1,4 @@
-"""Azeem's phone alerts (25 Dec 2026). One queue, eight kinds, plain wording.
+"""Azeem's phone alerts (25 Dec 2026). One queue, a few fixed kinds, plain wording.
 
 This repo is public, so anyone can read the workflow logs and inputs. Lead names, numbers and replies therefore
 never go through GitHub: Claude writes the alert into the private Notion table "Phone alerts" (Status "To send")
@@ -30,10 +30,12 @@ KINDS = {
     "LinkedIn number": (LOUD, "green_circle", "New number from LinkedIn",
                         "A lead shared their number. Open Leads in Notion to see it."),
     "Meeting booked": (LOUD, "green_circle", "Meeting booked", "Open Leads in Notion to see who and when."),
+    "Interested lead": (LOUD, "green_circle", "A lead sounds interested", "Open Leads in Notion to see who."),
+    "WhatsApp report": (SILENT, "white_check_mark", "WhatsApp done", "The numbers are in Notion."),
     "LinkedIn report": (SILENT, "white_check_mark", "LinkedIn done", "The numbers are in Notion."),
     "Daily report": (SILENT, "bar_chart", "Today's report", "The numbers are in Notion."),
 }
-NAMES_PEOPLE = {"Needs you", "LinkedIn number", "Meeting booked"}
+NAMES_PEOPLE = {"Needs you", "LinkedIn number", "Meeting booked", "Interested lead", "WhatsApp report"}
 
 
 def body(kind, title="", message="", channel="", test=False):
