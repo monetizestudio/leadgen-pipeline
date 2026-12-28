@@ -126,7 +126,7 @@ def test_followups_beat_new_and_daily_max_holds():
     capped = {"sent_day": {"2026-12-21": 80}}
     assert ws.next_job([lead(id="q"), fu], capped, now) is None
     dead = lead(id="d", status="Contacted", touches=4, contacted="2026-12-01")
-    assert ws.next_job([dead], capped, now)[0] == "dead"                  # dead checks never wait
+    assert ws.next_job([dead], capped, now) is None                       # kept for later offers, never marked Dead
     assert ws.next_job([fu], {"paused": True}, now) is None
 
 

@@ -61,6 +61,7 @@ LAST_SEND_HOUR = 22            # nothing goes out at or after 22:00 their time (
 SEND_WEEKDAYS = {0, 1, 2, 3, 4, 5}    # Monday-Saturday, recipient's local day. Never Sunday.
 FOLLOWUP_AFTER = {1: 2, 2: 5, 3: 10}  # follow-up n goes this many days after the first message
 DEAD_AFTER_DAYS = 14           # no reply this many days after the first message (and all 3 follow-ups sent) -> Dead
+KEEP_FOR_OFFERS = True         # Azeem, 28 Dec 2026: silent WhatsApp leads are never marked Dead, they get later offers
 STALE_DAYS = 21                # a contacted lead this old that never got its follow-ups (old system) -> Dead
 DAILY_MAX_FACTOR = 4           # all messages a day (Karachi day) <= this x today's ramp (80 / 140 / 200)
 REGION_WEIGHT = {"uae": 1, "uk": 1, "na": 1, "australia": 1, "pk": 1.5, "other": 0.5}  # share of new messages
@@ -641,7 +642,7 @@ def next_job(leads, state, now=None):
                 jobs.append((2, 0, "", ("new", l)))
             continue
         today = local_today(l["region"], now)
-        if is_dead(l, today):
+        if not KEEP_FOR_OFFERS and is_dead(l, today):
             jobs.append((0, 0, "", ("dead", l)))
             continue
         if l["phone"] in test and l["status"] == "Queued" and not capped and not paused:

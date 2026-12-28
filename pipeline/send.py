@@ -1,4 +1,4 @@
-"""Regional email run: first emails to queued email leads, plus a day-3 and a last day-7 follow-up.
+"""Regional email run: first emails to queued email leads, plus follow-ups on day 3, 7 and 14.
 
 All regions together stay under config.email_cap(day). Every start counts what already went out that day, so a
 late or repeated start only fills what is left. Runs in the order of config.EMAIL_ORDER: places one region can't
@@ -315,11 +315,18 @@ def bounce_share(leads, today):
     return len(recent), (bounced / len(recent) if recent else 0)
 
 
+def finished(page, today):
+    """An email lead that got all three follow-ups and stayed silent."""
+    last = notion.read(page, "Last touch")
+    return bool(notion.read(page, "Channel") == "Email" and notion.read(page, "Status") == "Contacted" and _touches(page) >= 4
+                and last and not _is_test(page) and (today - dt.date.fromisoformat(last[:10])).days >= config.DROP_AFTER_DAYS)
+
+
 def plan(region, today, leads):
     """(follow-ups due, email leads waiting) for one region. Best fit first."""
     mine = [p for p in leads if _in_region(p, region) and notion.read(p, "Channel") == "Email" and not _is_test(p)]
     followups = [(p, _touches(p) + 1) for p in mine if notion.read(p, "Status") == "Contacted"
-                 and _touches(p) in (1, 2) and _due(p, _touches(p) + 1, today)]
+                 and _touches(p) in (1, 2, 3) and _due(p, _touches(p) + 1, today)]
     followups.sort(key=lambda x: notion.read(x[0], "Last touch"))
     queued = [p for p in mine if notion.read(p, "Status") == "Queued" and not held(p)]
     queued.sort(key=lambda p: (-_score(p), notion.read(p, "Date found") or ""))
@@ -359,6 +366,9 @@ def run(region, max_new=None):
     for page in leads:
         if _in_region(page, region) and not_on_whatsapp(page) and move_to_email(page):
             moved_in += 1                              # goes out from the next run on, as a normal queued lead
+    for page in leads:
+        if _in_region(page, region) and finished(page, today):
+            notion.update_page(page["id"], {"Status": notion.select("Dead")})
     followups, queued = plan(region, today, leads)
     waiting = sum(_in_region(p, region) and notion.read(p, "Channel") == "Email" and not _is_test(p)
                   and notion.read(p, "Status") == "Queued" and held(p) for p in leads)

@@ -326,3 +326,15 @@ def test_no_whatsapp_search_while_many_are_waiting(monkeypatch):
 
 def test_a_week_of_email_leads_is_kept_ready():
     assert [config.email_queue_per_region(d) for d in (dt.date(2026, 12, 28), dt.date(2027, 1, 4), dt.date(2027, 2, 1))] == [25, 50, 75]
+
+
+def test_three_follow_ups_then_the_lead_is_dropped(monkeypatch):
+    f = messages.fields("Arc", "Sam", "Interior Design", "Leeds", "x")
+    assert "last note" in messages.followup_email(f, 4) and all("last" not in messages.followup_email(f, t) for t in (2, 3))
+    leads = [lead("a", status="Contacted", touches=3, Last_touch="2026-12-22"),
+             lead("b", status="Contacted", touches=4, Last_touch="2026-12-22"),
+             lead("c", status="Contacted", touches=4, Last_touch="2026-12-23"),
+             lead("w", "WhatsApp", status="Contacted", touches=4, Last_touch="2026-12-01")]
+    mails, updates, _ = _night(monkeypatch, leads)
+    assert mails == ["hi@a.co.uk"] and updates["a"]["Touches"] == {"number": 4}
+    assert updates["b"]["Status"]["select"]["name"] == "Dead" and "c" not in updates and "w" not in updates
