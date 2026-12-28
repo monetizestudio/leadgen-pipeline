@@ -95,6 +95,7 @@ EMAIL_START = dt.date(2026, 12, 28)
 EMAIL_WEEKLY_CAP = [20, 40, 60]           # week 1, week 2, week 3 and after
 EMAIL_ORDER = ["australia", "uae", "uk", "na"]   # the order their mornings come in; unused places move to the next
 EMAIL_HOURS = (8, 17)                     # the recipient's own local time
+SEND_WAIT_HOURS = 3.5                     # an automatic start waits this long for the next region to open
 FOLLOWUP_SHARE = 0.5                      # follow-ups use at most half of a region's places
 FOLLOWUP_MAX_AGE_DAYS = 14                # older conversations are left alone (~650 people from Nov/early Dec)
 MAX_BOUNCE_SHARE = 0.05                   # stop if more than this share of the last 7 days' first emails bounced

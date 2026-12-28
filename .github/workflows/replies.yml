@@ -2,7 +2,7 @@ name: Check replies
 
 on:
   schedule:
-    - cron: "15 */2 * * *"   # every 2 hours
+    - cron: "15 */2 * * *"   # GitHub skips most of these, so each start checks 3 times, 2 hours apart
   workflow_dispatch:
     inputs:
       days:
@@ -17,7 +17,7 @@ concurrency:
 jobs:
   replies:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 330
     env:
       NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
       GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
@@ -34,4 +34,10 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - name: Check Gmail for replies and bounces
-        run: python -m pipeline.replies --days "$DAYS"
+        env:
+          ROUNDS: ${{ github.event_name == 'schedule' && '3' || '1' }}
+        run: |
+          for n in $(seq "$ROUNDS"); do
+            [ "$n" -gt 1 ] && sleep 2h
+            python -m pipeline.replies --days "$DAYS"
+          done
