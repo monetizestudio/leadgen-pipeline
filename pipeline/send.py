@@ -92,6 +92,7 @@ class SentFolder:
                 self.box.login(config.GMAIL_ADDRESS, config.GMAIL_APP_PASSWORD)
                 self.box.select('"[Gmail]/Sent Mail"', readonly=True)
             _, ids = self.box.search(None, "TO", f'"{to}"')
+            oldest = None
             for mid in ids[0].split():                     # oldest first: the first email
                 _, data = self.box.fetch(mid, "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID SUBJECT)])")
                 head = data[0][1].decode("utf-8", "ignore")
@@ -101,7 +102,10 @@ class SentFolder:
                         k, v = line.split(":", 1)
                         got[k.strip().lower()] = v.strip()
                 if got.get("message-id") and not got.get("subject", "").lower().startswith("re:"):
-                    return got["message-id"]
+                    if got.get("subject", "").strip() == (subject or "").strip():
+                        return got["message-id"]
+                    oldest = oldest or got["message-id"]
+            return oldest
         except Exception as e:
             print(f"[send] Sent Mail lookup failed ({config.redact(e)[:80]}), follow-up goes unthreaded")
             self.close()
