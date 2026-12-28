@@ -64,9 +64,9 @@ def wa_queue_per_region(day):
     return 30 if day < dt.date(2027, 1, 4) else 40 if day < dt.date(2027, 1, 11) else 55
 
 
-# Azeem, 28 Dec 2026: finish the people already waiting before new ones are searched. While more than this many foreign
-# WhatsApp leads wait in total, the night adds none and only looks for email leads.
-WA_PAUSE_SEARCH_ABOVE = 100
+# Azeem, 28 Dec 2026: finish the people already waiting before new ones are searched ("finish both lists first").
+# While more than this many foreign WhatsApp leads wait in total, the night adds none and only looks for email leads.
+WA_PAUSE_SEARCH_ABOVE = 0
 
 
 def email_queue_per_region(day):
