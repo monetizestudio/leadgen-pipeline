@@ -8,7 +8,7 @@ It covers the month just ended AND the running total since the plan started (PLA
 review (end of April 2027) is one look at the last row.
 
 What it counts (all from Notion, nothing typed by hand except Azeem's statuses):
-- WhatsApp, per source (Scraped, Excel, Referral, LinkedIn): first messages sent (Date contacted), replies
+- WhatsApp, per source (Scraped, Excel, Referral, LinkedIn, Azeem found): first messages sent (Date contacted), replies
   (Date replied), reply rate, which message got the reply (Touches when they replied), meetings (Meeting date),
   dead, not on WhatsApp / failed (Bounced).
 - LinkedIn: invites sent (LinkedIn Connections Date), accepted, numbers shared.
@@ -26,7 +26,7 @@ PLAN_START = dt.date(2026, 12, 21)
 LEADS_DB = "41e3ff41f39f81bc9a1cc6646c5ba814"
 RUNS_DB = "41e3ff41f39f8162bed5f2011e55ae06"
 LINKEDIN_DB = "41e3ff41f39f81a48da3cde994652b21"
-SOURCES = ["Scraped", "Excel", "Referral", "LinkedIn"]
+SOURCES = ["Scraped", "Excel", "Referral", "LinkedIn", "Azeem found"]
 HANDLED = ("Interested", "Later", "Meeting", "Client", "Not interested")
 
 

@@ -35,11 +35,11 @@ ALERTS_DB = "4403ff41f39f8186bbc0e7bbe2f4c5bf"    # every alert sent to Azeem's 
 # The rules themselves are in the project file whatsapp/weekday-run/weekday-whatsapp-run.md. Change both together.
 def whatsapp_plan(day):
     """New people planned for this Karachi day, or "" when there is no run. Azeem, 28 Dec 2026: 20 a day,
-    15 more every week, never above 50. Fridays are US leads, from 8 January."""
+    15 more every week, never above 50. All regions every sending day, Friday too."""
     if day < dt.date(2026, 12, 28) or day == dt.date(2027, 1, 1) or day.weekday() > 4:
         return ""
     new = 20 if day < dt.date(2027, 1, 4) else 35 if day < dt.date(2027, 1, 11) else 50
-    return f"up to {new} new " + ("US leads" if day.weekday() == 4 else "people")
+    return f"up to {new} new people"
 
 # ---------- Cold email (Azeem, 28 Dec 2026: "cold email start again because only WhatsApp is a very small rate") ----------
 # Off from 4 to 28 December. WhatsApp stays first: the best brands go there. Email is only for good brands where a
@@ -64,9 +64,9 @@ def wa_queue_per_region(day):
     return 30 if day < dt.date(2027, 1, 4) else 40 if day < dt.date(2027, 1, 11) else 55
 
 
-# Azeem, 28 Dec 2026: finish the people already waiting before new ones are searched. While more than this many foreign
-# WhatsApp leads wait in total, the night adds none and only looks for email leads.
-WA_PAUSE_SEARCH_ABOVE = 100
+# Azeem, 28 Dec 2026: finish the people already waiting before new ones are searched ("finish both lists first").
+# While more than this many foreign WhatsApp leads wait in total, the night adds none and only looks for email leads.
+WA_PAUSE_SEARCH_ABOVE = 0
 
 
 def email_queue_per_region(day):
