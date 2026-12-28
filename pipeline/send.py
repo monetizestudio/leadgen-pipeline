@@ -361,7 +361,7 @@ def run(region, max_new=None):
                     "Outreach day": notion.date(today),
                 })
                 sent_new += 1
-                print(f"sent {sent_new}/{email_owed}: {to}")
+                print(f"sent {sent_new}/{email_owed}")   # the logs are public: never print an address
             except smtplib.SMTPRecipientsRefused:
                 notion.update_page(page["id"], {"Status": notion.select("Bounced")})
                 skipped += 1

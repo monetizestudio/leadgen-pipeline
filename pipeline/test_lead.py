@@ -28,7 +28,7 @@ def run(page_id):
     notion.update_page(page["id"], {"Status": notion.select("Contacted"), "Touches": {"number": 1},
                                     "Subject": notion.text(subject), "Message": notion.text(body),
                                     "Date contacted": notion.date(today), "Last touch": notion.date(today)})
-    print(f"Test email sent to {to}")
+    print("Test email sent")   # the logs are public: never print an address
 
 
 if __name__ == "__main__":
