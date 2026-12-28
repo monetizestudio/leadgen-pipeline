@@ -30,19 +30,13 @@ ALERTS_DB = "4403ff41f39f8186bbc0e7bbe2f4c5bf"    # every alert sent to Azeem's 
 
 # ---------- WhatsApp run plan (only for the "Tomorrow" line of the 9 PM report) ----------
 # The rules themselves are in the project file whatsapp/weekday-run/weekday-whatsapp-run.md. Change both together.
-COLD_CALL_DAY = dt.date(2026, 12, 28)
-
-
 def whatsapp_plan(day):
-    """Who gets first messages on this Karachi day, or "" when there is no run."""
-    if day < COLD_CALL_DAY or day == dt.date(2027, 1, 1) or day.weekday() > 4:
+    """New people planned for this Karachi day, or "" when there is no run. Azeem, 28 Dec 2026: 20 a day,
+    15 more every week, never above 50. Fridays are US leads, from 8 January."""
+    if day < dt.date(2026, 12, 28) or day == dt.date(2027, 1, 1) or day.weekday() > 4:
         return ""
-    if day == COLD_CALL_DAY:
-        return "the whole cold-call list"
-    if day < dt.date(2027, 1, 1):
-        return "up to 10 UAE leads"
-    return "up to 10 US leads" if day.weekday() == 4 else "up to 10 leads (UAE, UK, Australia)"
-
+    new = 20 if day < dt.date(2027, 1, 4) else 35 if day < dt.date(2027, 1, 11) else 50
+    return f"up to {new} new " + ("US leads" if day.weekday() == 4 else "people")
 
 # ---------- WhatsApp only (Azeem, 4 Dec 2026) ----------
 # "We're completely stopping email. Only leads that have a WhatsApp number, and we only WhatsApp them."

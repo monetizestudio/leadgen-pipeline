@@ -7,7 +7,7 @@
     LinkedIn: 15 invites, 2 accepted
     Waiting for your reply: 3 (names, only on the private channel)
 
-    Tomorrow: up to 10 UAE leads, 10 follow-ups
+    Tomorrow: up to 20 new people, 10 follow-ups
 
 GitHub starts scheduled runs 5 to 7 hours late, so daily_report.yml starts early several times a day. Each start
 waits here until 9 PM Karachi, and the row this writes in the Notion table "Phone alerts" stops a second report.
@@ -132,7 +132,7 @@ def tomorrow_line(day, followups_due):
     who = config.whatsapp_plan(day)
     if not who:
         return "Tomorrow: no WhatsApp"
-    if day == config.COLD_CALL_DAY or not followups_due:
+    if not followups_due:
         return f"Tomorrow: {who}"
     return f"Tomorrow: {who}, {min(followups_due, 10)} follow-ups"
 
