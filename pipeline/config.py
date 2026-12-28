@@ -26,6 +26,9 @@ def redact(text):
 LEADS_DB = "41e3ff41f39f81bc9a1cc6646c5ba814"
 RUNS_DB = "41e3ff41f39f8162bed5f2011e55ae06"
 CHECKED_DB = "41e3ff41f39f814ea83dc87b7123cc2f"   # audit log: every business checked
+WORK_PAGE = "4443ff41f39f81009e82c520df01c307"    # "Email work samples": the Drive folder a "yes" gets
+WEBSITE = "https://monetizestudio.github.io/"
+INSTAGRAM = "https://instagram.com/monetize.studio"
 ALERTS_DB = "4403ff41f39f8186bbc0e7bbe2f4c5bf"    # every alert sent to Azeem's phone (pipeline/alert.py)
 
 # ---------- WhatsApp run plan (only for the "Tomorrow" line of the 9 PM report) ----------

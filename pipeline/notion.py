@@ -42,6 +42,14 @@ def query(db_id, filter_=None):
         body["start_cursor"] = data["next_cursor"]
 
 
+def page_lines(page_id):
+    """The plain text of each block on a page."""
+    out = []
+    for block in _req("GET", f"/blocks/{page_id}/children?page_size=50")["results"]:
+        out.append("".join(t["plain_text"] for t in block.get(block["type"], {}).get("rich_text", [])))
+    return out
+
+
 # ---------- property builders ----------
 def text(v):
     return {"rich_text": [{"text": {"content": (v or "")[:1900]}}]}

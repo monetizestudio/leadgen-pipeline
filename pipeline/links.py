@@ -78,6 +78,6 @@ def problems(text, allowed=None, check=True):
     for url in dict.fromkeys(find(text)):
         if allowed is not None and url not in allowed:
             issues.append(f"link not allowed: {url}")
-        elif check and not works(url):
+        elif check and "instagram.com" not in url and not works(url):   # Instagram refuses checks from GitHub
             issues.append(f"link does not open: {url}")
     return issues

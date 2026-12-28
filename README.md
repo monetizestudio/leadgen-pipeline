@@ -11,7 +11,7 @@ Runs free on GitHub Actions. No laptop needed.
   40 from 4 January, 60 from 11 January, follow-ups included. Only businesses where a thorough search found no
   WhatsApp number. Two follow-ups, on day 3 and day 7. Off switch: `EMAIL_ON = False` in `pipeline/config.py`.
 - **Every 2 hours:** reads lead replies and answers them by the reply playbook (`pipeline/playbook.py`):
-  asked for the audit -> the audit is written from their site and sent; wants a call/details/price -> plain
+  said yes -> our work (one Drive folder, website, Instagram) is sent; wants a call/details/price -> plain
   answer + booking link; not now -> Status Later, one check-in after 30 days; not interested -> never contacted
   again; sensitive/unclear -> Gmail draft + phone alert. Follow-up replies are handled too (max 5 per lead).
   Interested leads get 2 booking nudges (day 3, day 7). A Calendly booking -> Status **Meeting** (closed lead).

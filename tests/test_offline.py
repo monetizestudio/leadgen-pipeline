@@ -28,10 +28,10 @@ def test_templates_fill():
     f = messages.fields("Arc Studio", "", "Interior Design", "London", "Saw the Hackney loft project.")
     subject, body = messages.first_email(f, "Interior Design")
     assert subject == "Arc Studio's projects"
-    assert body.startswith("Hi there,") and "videos for interior designers" in body and "{" not in body
+    assert body.startswith("Hi there,") and body.count("Arc Studio") >= 2 and "{" not in body
     re_subj, re_body = messages.first_email(
         messages.fields("Prime Homes", "Sara", "Real Estate", "Dubai", "x"), "Real Estate")
-    assert "property agents" in re_body and "Sara" in re_body
+    assert "tips for buyers" in re_body and "Sara" in re_body
     assert "{" not in messages.whatsapp(f)
     for t in (2, 3):
         assert "{" not in messages.followup_email(f, t)
