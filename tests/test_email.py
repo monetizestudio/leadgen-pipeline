@@ -255,3 +255,25 @@ def test_yes_gets_our_work_and_a_missing_folder_link_is_held(monkeypatch):
     monkeypatch.setattr(replies.notion, "page_lines", lambda i: ["no link"])
     assert replies.work_samples(page) == (None, set())
     assert not replies.offered_work(lead("b", "Email", "Contacted", message="Would you like an audit?"))
+
+
+@pytest.mark.parametrize("line,kept", [
+    ("Noticed your tile showroom on Wilson Road in Huyton, perfect for capturing cinematic video walkthroughs of your collections.",
+     "Noticed your tile showroom on Wilson Road in Huyton."),
+    ("Saw that you serve Queens and Brooklyn, and cinematic property video tours would highlight those listings on Meta.",
+     "Saw that you serve Queens and Brooklyn."),
+    ("Noticed your 23 awards and the 3D video walkthroughs, which would translate well into social media video campaigns.",
+     "Noticed your 23 awards and the 3D video walkthroughs."),
+    ("Noticed your showroom has a time-lapse video already on your site.",
+     "Noticed your showroom has a time-lapse video already on your site."),
+    ("Since you have been creating spaces since 1990, cinematic video would suit your projects.", "")])
+def test_personal_line_carries_no_sales_pitch(line, kept):
+    assert messages.clean_observation(line) == kept
+    f = messages.fields("BEAMANS BATHROOMS", "Sam", "Kitchen & Bath", "Leeds", line)
+    assert "\n\n\n" not in messages.first_email(f, "Kitchen & Bath")[1]
+
+
+def test_brand_names_read_naturally():
+    assert [messages.brand(n) for n in ("BEAMANS BATHROOMS", "CHROFI", "GSP Designer Kitchens", "Meg Braff Designs, LLC",
+            "Geoform Architects Pty Ltd")] == ["Beamans Bathrooms", "CHROFI", "GSP Designer Kitchens",
+                                             "Meg Braff Designs", "Geoform Architects"]
