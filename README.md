@@ -10,6 +10,8 @@ Runs free on GitHub Actions. No laptop needed.
 - **Each region's morning, Monday to Friday:** cold email, 20 a day for all regions together from 28 December 2026,
   40 from 4 January, 60 from 11 January, follow-ups included. Only businesses where a thorough search found no
   WhatsApp number. Two follow-ups, on day 3 and day 7. Off switch: `EMAIL_ON = False` in `pipeline/config.py`.
+  Fit score decides the channel: 9-10 WhatsApp only, and email only after a hand search found no number
+  ("Hand search YYYY-MM-DD: no WhatsApp" in Fit notes); 6-8 WhatsApp or else email; 4-5 email only; below 4 dropped.
 - **Every 2 hours:** reads lead replies and answers them by the reply playbook (`pipeline/playbook.py`):
   said yes -> our work (one Drive folder, website, Instagram) is sent; wants a call/details/price -> plain
   answer + booking link; not now -> Status Later, one check-in after 30 days; not interested -> never contacted

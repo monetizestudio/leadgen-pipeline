@@ -88,8 +88,9 @@ def _night(monkeypatch, leads, hour=10, numbers=(), fail=None):
 def test_run_sends_best_first_and_keeps_to_the_share(monkeypatch):
     leads = [lead(f"q{i}", fit=i % 10) for i in range(12)] + [lead("f", status="Contacted", touches=1, Last_touch="2026-12-24")]
     mails, updates, runs = _night(monkeypatch, leads)
-    assert mails[0] == "hi@f.co.uk" and mails[1] == "hi@q9.co.uk" and len(mails) == 10    # (20 - 0) / 2 regions left
-    assert updates["f"]["Touches"] == {"number": 2} and updates["q9"]["Status"]["select"]["name"] == "Contacted"
+    assert mails[0] == "hi@f.co.uk" and mails[1] == "hi@q8.co.uk" and len(mails) == 10    # (20 - 0) / 2 regions left
+    assert "hi@q9.co.uk" not in mails and "waiting for the hand search: 1" in runs[0][5]
+    assert updates["f"]["Touches"] == {"number": 2} and updates["q8"]["Status"]["select"]["name"] == "Contacted"
     assert runs[0][3] == 10 and runs[0][4] == "Done"
 
 
@@ -145,12 +146,12 @@ def test_thorough_search_looks_in_buttons_contact_pages_and_link_in_bio(monkeypa
     assert scrape.whatsapp_in('<a href="https://wa.me/13105550123">x</a>', "US") == ["13105550123"]
 
 
-def _find(monkeypatch, contacts, deep=()):
+def _find(monkeypatch, contacts, deep=(), score=8):
     created, logged = [], []
     monkeypatch.setattr(notion, "lead_exists", lambda w, e: False)
     monkeypatch.setattr(notion, "log_checked", lambda l, result, reason="", *a, **k: logged.append(reason))
     monkeypatch.setattr(notion, "create_lead", created.append)
-    monkeypatch.setattr(find.ai, "qualify", lambda *a: {"fit_score": 8, "observation": "Saw it."})
+    monkeypatch.setattr(find.ai, "qualify", lambda *a: {"fit_score": score, "observation": "Saw it."})
     monkeypatch.setattr(find.ai, "verdict", lambda res: ("Qualified", "fit"))
     monkeypatch.setattr(scrape, "fetch_site", lambda *a: {"text": "x" * 500, **contacts})
     monkeypatch.setattr(scrape, "deep_whatsapp", lambda *a: list(deep))
@@ -193,6 +194,38 @@ def test_email_only_businesses_from_december_are_the_stock(monkeypatch):
         row("https://d.com", "No contact", old), row("https://d.com", "Qualified")])
     seen, stock = find.checked_before()
     assert seen == {"https://a.com", "https://c.com", "https://d.com"} and [b["website"] for b in stock] == ["https://c.com"]
+
+
+def test_top_brands_wait_for_the_hand_search():
+    assert send.held(lead("a", fit=9)) and send.held(lead("a", fit=10, notes="Strong brand")) and not send.held(lead("a", fit=8))
+    assert not send.held(lead("a", fit=9, notes="Strong brand. Hand search 2026-12-29: no WhatsApp"))
+
+
+def test_score_decides_the_channel(monkeypatch):
+    contacts = {"emails": ["hi@arc.com"], "whatsapp": ["447700900123"]}
+    for score, channel in ((4, "Email"), (5, "Email"), (6, "WhatsApp"), (10, "WhatsApp")):
+        created, _ = _find(monkeypatch, contacts, score=score)
+        find.check_one(find.Region("uk", 5, 5), "UK", "Leeds", dict(BIZ), set())
+        assert created[0]["Channel"]["select"]["name"] == channel and ("WhatsApp" in created[0]) == (channel == "WhatsApp")
+    created, logged = _find(monkeypatch, {"emails": [], "whatsapp": ["447700900123"]}, score=5)
+    find.check_one(find.Region("uk", 5, 5), "UK", "Leeds", dict(BIZ), set())
+    assert not created and "email only" in logged[0]
+    created, _ = _find(monkeypatch, {"emails": ["hi@arc.com"], "whatsapp": []}, score=9)
+    reg = find.Region("uk", 0, 5)
+    find.check_one(reg, "UK", "Leeds", dict(BIZ), set(), email_part=True)
+    assert created and reg.email_short == 5 and reg.c["hand"] == 1       # not email stock until the hand search
+
+
+def test_brands_dropped_for_a_score_of_4_or_5_come_back(monkeypatch):
+    def row(site, score, email=True, day="2026-12-10"):
+        return {"properties": {"Website": {"type": "url", "url": site}, "Fit score": {"type": "number", "number": score},
+                               "Result": {"type": "select", "select": {"name": "Low score"}},
+                               "Had email": {"type": "checkbox", "checkbox": email},
+                               "Date": {"type": "date", "date": {"start": day}}}}
+    monkeypatch.setattr(notion, "query", lambda db, f=None: [
+        row("https://a.com", 5), row("https://b.com", 3), row("https://c.com", 4, email=False), row("https://d.com", 5, day="2027-01-05")])
+    seen, stock = find.checked_before()
+    assert [b["website"] for b in stock] == ["https://a.com"] and len(seen) == 4
 
 
 def test_whole_night_fills_email_after_whatsapp_and_survives_dry_cities(monkeypatch):

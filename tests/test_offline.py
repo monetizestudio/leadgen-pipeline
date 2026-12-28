@@ -42,7 +42,7 @@ def test_qualify_rules():
     good = {"english": True, "in_niche": True, "medium_sized": True, "fit_score": 7, "observation": "x"}
     assert ai.is_qualified(good)
     assert not ai.is_qualified({**good, "medium_sized": False})
-    assert not ai.is_qualified({**good, "fit_score": 4})
+    assert ai.is_qualified({**good, "fit_score": 4}) and not ai.is_qualified({**good, "fit_score": 3})
     assert not ai.is_qualified(None)
 
 

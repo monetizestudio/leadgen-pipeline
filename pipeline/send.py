@@ -270,6 +270,15 @@ def is_taken(page, taken):
     return any(taken.get(k, set()) - {page["id"]} for k in company_keys(page))
 
 
+def _score(page):
+    return int(notion.read(page, "Fit score") or 0)
+
+
+def held(page):
+    """A top brand without a WhatsApp number: no email until the hand search for a number came back empty."""
+    return _score(page) >= config.HAND_SEARCH_SCORE and not config.HAND_SEARCHED.search(notion.read(page, "Fit notes") or "")
+
+
 def not_on_whatsapp(page):
     """The WhatsApp run found no WhatsApp on this number: Dead without a single message sent (Touches 0)."""
     return (notion.read(page, "Channel") == "WhatsApp" and notion.read(page, "Status") == "Dead"
@@ -312,7 +321,7 @@ def plan(region, today, leads):
     followups = [(p, _touches(p) + 1) for p in mine if notion.read(p, "Status") == "Contacted"
                  and _touches(p) in (1, 2) and _due(p, _touches(p) + 1, today)]
     followups.sort(key=lambda x: notion.read(x[0], "Last touch"))
-    queued = [p for p in mine if notion.read(p, "Status") == "Queued"]
+    queued = [p for p in mine if notion.read(p, "Status") == "Queued" and not held(p)]
     first = config.SEARCH_COUNTRIES[region]
     queued.sort(key=lambda p: (notion.read(p, "Country") not in first, -(notion.read(p, "Fit score") or 0),
                                notion.read(p, "Date found") or ""))
@@ -353,6 +362,8 @@ def run(region, max_new=None):
         if _in_region(page, region) and not_on_whatsapp(page) and move_to_email(page):
             moved_in += 1                              # goes out from the next run on, as a normal queued lead
     followups, queued = plan(region, today, leads)
+    waiting = sum(_in_region(p, region) and notion.read(p, "Channel") == "Email" and not _is_test(p)
+                  and notion.read(p, "Status") == "Queued" and held(p) for p in leads)
     taken = off_limits(leads)
     followups = followups[:int(room * config.FOLLOWUP_SHARE)]
     to_email = room - len(followups) if max_new is None else min(max_new, room - len(followups))
@@ -404,7 +415,8 @@ def run(region, max_new=None):
                 notion.update_page(page["id"], {"Status": notion.select("Dead"), "Reply": notion.text(why)})
                 skipped += 1
                 continue
-            numbers = scrape.deep_whatsapp(notion.read(page, "Website") or "", notion.read(page, "Country"))
+            numbers = [] if _score(page) < config.MIN_WHATSAPP_SCORE else \
+                scrape.deep_whatsapp(notion.read(page, "Website") or "", notion.read(page, "Country"))
             if numbers:
                 move_to_whatsapp(page, numbers[0])
                 moved_out += 1
@@ -443,7 +455,7 @@ def run(region, max_new=None):
     result = "Failed" if paused else ("Partial" if short or errors else "Done")
     notes = (f"{region.upper()}: {sent_new} first emails, {sent_fu} follow-ups (up to {room} allowed, {cap} a day for "
              f"all regions). Moved to WhatsApp, number found: {moved_out}. Moved from WhatsApp, number not on it: "
-             f"{moved_in}. Skipped: {skipped}. Errors: {len(errors)}. Reconnects: {mailer.reconnects}.")
+             f"{moved_in}. Top brands waiting for the hand search: {waiting}. Skipped: {skipped}. Errors: {len(errors)}. Reconnects: {mailer.reconnects}.")
     if short:
         notes += f" Ran out of {region.upper()} email leads."
     if errors:
