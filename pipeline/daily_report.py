@@ -132,7 +132,7 @@ def tomorrow_line(day, followups_due):
     who = config.whatsapp_plan(day)
     if not who:
         return "Tomorrow: no WhatsApp"
-    if day == config.COLD_CALL_DAY or not followups_due:
+    if not followups_due:
         return f"Tomorrow: {who}"
     return f"Tomorrow: {who}, {min(followups_due, 10)} follow-ups"
 
