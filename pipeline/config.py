@@ -38,75 +38,50 @@ def whatsapp_plan(day):
     new = 20 if day < dt.date(2027, 1, 4) else 35 if day < dt.date(2027, 1, 11) else 50
     return f"up to {new} new " + ("US leads" if day.weekday() == 4 else "people")
 
-# ---------- WhatsApp only (Azeem, 4 Dec 2026) ----------
-# "We're completely stopping email. Only leads that have a WhatsApp number, and we only WhatsApp them."
-# True: the finder keeps ONLY businesses with a WhatsApp mobile (email-only ones are logged and skipped before
-# the AI check), no cold email or email follow-up is ever sent (send.py stops at once), and a reply to an old
-# email is NOT answered automatically: it is marked Replied and handed to Azeem with a loud ping.
-# False brings the old email pipeline back exactly as it was.
-WHATSAPP_ONLY = True
+# ---------- Cold email (Azeem, 28 Dec 2026: "cold email start again because only WhatsApp is a very small rate") ----------
+# Off from 4 to 28 December. WhatsApp stays first: the best brands go there. Email is only for good brands where a
+# thorough search (scrape.deep_whatsapp) found no WhatsApp number, or whose number turned out not to be on WhatsApp.
+# False stops every email at once and makes the search skip businesses without a WhatsApp number.
+EMAIL_ON = True
 # Azeem's weekly plan (4 Dec 2026 ~4 PM): on Sun/Tue/Thu nights top each region's unsent WhatsApp queue up to
 # WA_QUEUE_PER_REGION (10; UK, US, UAE, Australia), however many businesses that takes. A night run that hits the GitHub time limit while a region is still short
 # starts itself again ("round" 1, 2...) reading the next directory pages, up to FIND_MAX_ROUNDS runs per night.
 FIND_MAX_ROUNDS = 3
-WA_FIND_TIME_LIMIT_MIN = 320  # per run in WhatsApp mode (job timeout 350; GitHub's hard cap is 360)
-WA_MAX_CANDIDATES = 8000      # businesses checked per run in WhatsApp mode (no real cap: keep going until 25 each)
+WA_FIND_TIME_LIMIT_MIN = 320  # per run (job timeout 350; GitHub's hard cap is 360)
+WA_MAX_CANDIDATES = 8000      # businesses checked per run (no real cap: keep going until 25 each)
 
 # ---------- Targets ----------
-# Azeem's target (23 Nov 2026): 100 first emails SENT every day, 25 per region.
-# The finder qualifies as many businesses as it takes to keep every region stocked.
-REGION_DAILY_NEW = {"australia": 25, "uae": 25, "uk": 25, "na": 25}
 # WhatsApp plan v2 (Azeem, 21 Dec 2026): the laptop sender sends up to 50 new a day (ramp 20/35/50) shared by
 # all regions, about 12 per region at full speed. The finder now runs EVERY night and tops the unsent WhatsApp
 # queue of each region up to this (about 2-3 days of stock), so the queue never runs dry.
 WA_QUEUE_PER_REGION = 30
-DAILY_TARGET = sum(REGION_DAILY_NEW.values())   # 100 first emails a day
-# UAE overflow (26 Nov 2026): UAE slots its own leads can't fill go to these regions, so the total stays 100.
-OVERFLOW_FROM = "uae"
-OVERFLOW_TO = ["na", "uk", "australia"]   # remainder goes to the first ones listed
-QUEUE_DAYS = 2                # finder keeps this many days of email leads queued per region
-MAX_CANDIDATES = 1500         # stop checking after this many businesses in one night
+EMAIL_QUEUE_PER_REGION = 30   # unsent email leads the nightly search keeps ready per region
+EMAIL_FIND_LIMIT_MIN = 120    # the email part of the night runs after the WhatsApp part, for at most this long
 MIN_FIT_SCORE = 6             # 1-10, AI fit score needed to qualify
-FIND_TIME_LIMIT_MIN = 270     # stop the find run after this many minutes (job timeout is 300)
 CITY_CHUNK = 60               # businesses checked in one city before giving the next region a turn
-DAILY_EMAIL_CAP = 300         # safety ceiling: all emails per day incl. follow-ups
-MAX_FOLLOWUPS_PER_RUN = 50    # follow-ups are sent on top of the 25 new emails
 SEND_DELAY_SEC = (60, 120)    # random pause between emails: 1-2 minutes
 
-# ---------- Email warm-up (deliverability, 29 Nov 2026) ----------
-# Test emails landed in Gmail spam after the outreach Gmail jumped from 20 to ~100 cold emails a day
-# (plus follow-ups) within a week of being created. While WARMUP_START is set, each region may send at
-# most this many emails a day (first emails + follow-ups together), stepping up every week. WhatsApp
-# leads are not affected and still count toward the region's 25. WARMUP_START = None turns it off.
-# Override without a code change: env EMAIL_WARMUP_START=YYYY-MM-DD (or "off").
-WARMUP_START = "2026-11-30"   # Azeem chose the warm-up on 29 Nov 2026 (20/day total, +20 each week)
-WARMUP_STEPS = [(7, 5), (14, 10), (21, 15), (28, 20)]   # (days since start, emails per region per day)
-WARMUP_FOLLOWUP_SHARE = 0.5   # during warm-up, follow-ups use at most half of a region's daily emails
+# ---------- How many emails a day ----------
+# Agreed with Azeem on 28 Dec 2026: 20 a day in total, follow-ups included, 20 more each week, never above 60.
+# In November ~100 a day from this new Gmail put our emails in spam. Weekdays only, like the WhatsApp runs.
+EMAIL_START = dt.date(2026, 12, 28)
+EMAIL_WEEKLY_CAP = [20, 40, 60]           # week 1, week 2, week 3 and after
+EMAIL_ORDER = ["australia", "uae", "uk", "na"]   # the order their mornings come in; unused places move to the next
+EMAIL_HOURS = (8, 17)                     # the recipient's own local time
+FOLLOWUP_SHARE = 0.5                      # follow-ups use at most half of a region's places
+FOLLOWUP_MAX_AGE_DAYS = 14                # older conversations are left alone (~650 people from Nov/early Dec)
+MAX_BOUNCE_SHARE = 0.05                   # stop if more than this share of the last 7 days' first emails bounced
+BOUNCE_MIN_SENT = 20                      # ... once at least this many went out
 
 
-def warmup_cap(today):
-    """Emails (first + follow-ups) one region may send today, or None when there is no warm-up cap."""
-    import datetime as _dt
-    start = os.environ.get("EMAIL_WARMUP_START", "").strip() or WARMUP_START
-    if not start or str(start).lower() == "off":
-        return None
-    day = (today - _dt.date.fromisoformat(str(start))).days
-    if day < 0:
-        return None
-    for until, cap in WARMUP_STEPS:
-        if day < until:
-            return cap
-    return None
+def email_cap(day):
+    """Emails allowed on this day, all regions together. 0 = no emails that day."""
+    if not EMAIL_ON or day < EMAIL_START or day.weekday() > 4 or (day.month, day.day) in ((1, 1), (12, 25)):
+        return 0
+    week = (day - EMAIL_START).days // 7
+    return EMAIL_WEEKLY_CAP[min(week, len(EMAIL_WEEKLY_CAP) - 1)]
 
 
-def first_email_room(today):
-    """First emails one region can send per day under the warm-up (follow-ups may take their share first),
-    or None when there is no warm-up cap. 1 Dec 2026: the finder stocks email leads only up to this, so a
-    capped inbox no longer makes it stop looking for WhatsApp leads (see find.run)."""
-    cap = warmup_cap(today)
-    if cap is None:
-        return None
-    return cap - int(cap * WARMUP_FOLLOWUP_SHARE)
 GEMINI_DELAY_SEC = 7          # pause between AI calls (free tier rate limit)
 
 # ---------- Countries and cities (rotated each night) ----------
@@ -263,7 +238,7 @@ COMPANY_NAME_NICHES = {
 # number without its leading 0 (UAE 5XXXXXXXX, UK 7XXXXXXXXX, AU 4XXXXXXXX); the country code is added after.
 # UAE since 25 Nov 2026. UK + Australia added 30 Nov 2026 (Azeem: "outreach using WhatsApp to everyone"):
 # a UK 07... or AU 04... mobile on the website or directory listing now sends the lead to the WhatsApp queue,
-# and email stays the fallback when there is no mobile (or after 2 failed WhatsApp sends). US stays email.
+# and email stays the fallback when there is no mobile or the number is not on WhatsApp.
 MOBILE_AS_WHATSAPP = {
     "UAE": r"(?<!\d)(?:\+|00)?971[\s.-]?\(?0?\)?[\s.-]?(5[024568])[\s.-]?(\d{3})[\s.-]?(\d{4})|\b0(5[024568])[\s.-]?(\d{3})[\s.-]?(\d{4})\b",
     "UK": r"(?<!\d)(?:\+|00)44[\s.-]?\(?0?\)?[\s.-]?(7\d{3})[\s.-]?(\d{3})[\s.-]?(\d{3})(?!\d)|\b0(7\d{3})[\s.-]?(\d{3})[\s.-]?(\d{3})\b",
@@ -290,48 +265,40 @@ NICHE_WORD = {
 # ---------- Messages ----------
 OPT_OUT = "Not relevant? Just reply 'no' and I won't follow up."
 
-# Deliverability rewrite (29 Nov 2026): test emails landed in Gmail spam. Copy is shorter and plainer:
-# no "free", no "Quick idea for" subject, no ad-speak ("algorithm", "left on the table", "consultation
-# requests"). Queued leads written with the old copy are re-written at send time (messages.refresh_first).
+# 28 Dec 2026: tested in a Gmail inbox that never marked us "Not spam". The 29 Nov email (four paragraphs, "I run
+# Monetize Studio. We turn finished projects into...") and a longer rewrite both landed in SPAM. The same sender with
+# this short shape landed in the INBOX. Keep it short: what we saw, what we do, one question. Before changing the
+# wording, send it to a test inbox first (Actions > Send test lead email).
+AUDIENCE = {
+    "Architecture": "architects",
+    "Interior Design": "interior designers",
+    "Kitchen & Bath": "kitchen and bathroom companies",
+    "Remodeling": "builders and renovators",
+    "Real Estate": "property agents",
+}
 EMAIL_SUBJECT = {
-    "design": "{company_pos} project videos",
+    "design": "{company_pos} projects",
     "realestate": "{company_pos} listings",
 }
+_EMAIL_1 = (
+    "Hi {first_name},\n\n{observation}\n\n"
+    "I make videos for {audience}. I can go through how {company} comes across online and tell you what I would "
+    "change. Would that be useful?\n\n"
+    "{sender}\nMonetize Studio"
+)
+EMAIL_1 = {"design": _EMAIL_1, "realestate": _EMAIL_1}
 
-EMAIL_1 = {
-    "design": (
-        "Hi {first_name},\n\n{observation}\n\n"
-        "Most {niche} firms I look at post great work as still photos, while Instagram and Facebook now "
-        "show short videos to far more people.\n\n"
-        "I run Monetize Studio. We turn finished projects into short walkthrough and before/after videos "
-        "and get them in front of homeowners nearby.\n\n"
-        "Would you like an audit of how {company} could win more enquiries online? Just reply \"yes\".\n\n"
-        "{sender}\nMonetize Studio"
-    ),
-    "realestate": (
-        "Hi {first_name},\n\n{observation}\n\n"
-        "The agents getting the most buyer enquiries in {city} right now post short property-tour videos "
-        "and show them to local buyers, not just their followers.\n\n"
-        "I run Monetize Studio. We shoot those tours and handle the promotion end to end.\n\n"
-        "Would you like an audit of how {company} could win more buyer enquiries online? Just reply \"yes\".\n\n"
-        "{sender}\nMonetize Studio"
-    ),
-}
-
-# Markers of the pre-29-Nov copy, so queued leads still carrying it get the new copy when they are sent.
-# 29 Nov (2): the offer is now a PDF audit of website + Instagram (Azeem), not a "video audit" we never made.
+# Words of every earlier first email, so queued leads still carrying one get the new copy when they are sent.
 OLD_COPY_MARKERS = ("Meta's algorithm now pushes video", "Agents getting the most buyer enquiries right now",
-                    "2-minute video audit of", "Would a 2-minute audit of how",
-                    # 29 Nov (3), Azeem: Instagram can't be read automatically, so the offer no longer names it
-                    "website and Instagram, showing what I'd change", "website and Instagram present your listings",
-                    "short PDF audit of how")
+                    "post great work as still photos", "The agents getting the most buyer enquiries in",
+                    "I run Monetize Studio. We ", "2-minute video audit of", "Would a 2-minute audit of how")
 # What a "yes" to the audit gets. False (Azeem, 29 Nov evening): a reply booking a 15-minute call where our
 # business representative presents the audit (their socials, website, how we can help double their sales).
 # True: the PDF audit is attached instead (pipeline/audit.make).
 AUDIT_AS_PDF = False
 
-EMAIL_2 = ("Hi {first_name}, just checking my note below reached you. Happy to put that audit together for "
-           "{company} if it's useful. Just reply \"yes\" and I'll send it within a day.\n\n{sender}")
+EMAIL_2 = ("Hi {first_name}, did my note about {company} reach you? If it's useful, just reply \"yes\" and I'll go "
+           "through what I would change.\n\n{sender}")
 EMAIL_3 = ("Hi {first_name}, last note from me. If marketing isn't a priority right now, no problem at all. "
            "If it becomes one, I'm a reply away.\n\n{sender}")
 

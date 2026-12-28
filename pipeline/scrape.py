@@ -203,6 +203,59 @@ def overpass_businesses(lat, lon, radius=None, country=""):
     return out
 
 
+WA_ANY_RE = re.compile(r"(?:wa\.me/|whatsapp\.com/send/?\?(?:[^\"'\s<>]*?&(?:amp;)?)?phone=|whatsapp://send/?\?"
+                       r"(?:[^\"'\s<>]*?&(?:amp;)?)?phone=)(?:%2B|\+)?(\d[\d\s-]{7,16})", re.I)
+WA_WIDGET_RE = re.compile(r"whats?app[\w-]{0,20}[\"']?\s*[:=]\s*[\"']\s*(\+?\d[\d\s()-]{7,18})[\"']", re.I)
+PHONE_FIELD_RE = re.compile(r"[\"']telephone[\"']\s*:\s*[\"']([^\"']{8,24})[\"']", re.I)
+CONTACT_LINK_RE = re.compile(r"contact|get-?in-?touch|about|team|people|staff|whatsapp|enquir|book", re.I)
+BIO_HOSTS = ("linktr.ee", "beacons.ai", "bio.link", "instagram.com", "facebook.com")
+
+
+def _page(url):
+    try:
+        r = requests.get(url, headers=UA, timeout=12)
+        return r.text if r.status_code == 200 and "html" in r.headers.get("content-type", "") else ""
+    except requests.RequestException:
+        return ""
+
+
+def whatsapp_in(html, country):
+    """WhatsApp numbers anywhere in a page, also in chat buttons and hidden data that the normal read skips.
+    Where a mobile can be told from a landline (UAE, UK, Australia) a listed mobile counts too. A US or Canadian
+    number counts only when the page itself says it is WhatsApp."""
+    nums = whatsapp_numbers(WA_ANY_RE.findall(html) + WA_WIDGET_RE.findall(html), country)
+    if country not in config.UNVERIFIED_WHATSAPP:
+        _, listed, _ = extract_contacts(html, "", country)
+        nums += whatsapp_numbers(listed + PHONE_FIELD_RE.findall(html), country)
+    return list(dict.fromkeys(nums))
+
+
+def deep_whatsapp(site, country, max_pages=12):
+    """The thorough search before a business is emailed (Azeem, 28 Dec 2026): the home page, every contact, about
+    and team page it links to, and its link-in-bio, Instagram and Facebook pages when they open. [] = none found."""
+    home = _page(site)
+    if not home:
+        return []
+    host = urlparse(site).netloc.removeprefix("www.")
+    own = [urljoin(site + "/", p.lstrip("/")) for p in CONTACT_PATHS[1:]]
+    bio = []
+    for a in BeautifulSoup(home, "html.parser").find_all("a", href=True):
+        url = urljoin(site + "/", a["href"]).split("#")[0]
+        where = urlparse(url).netloc.lower().removeprefix("www.")
+        if where == host and CONTACT_LINK_RE.search(a["href"] + " " + a.get_text(" ")):
+            own.append(url)
+        elif any(where == h or where.endswith("." + h) for h in BIO_HOSTS):
+            bio.append(url)
+    deadline = time.time() + 90
+    urls = list(dict.fromkeys(own))[:max_pages] + list(dict.fromkeys(bio))[:4]
+    found = whatsapp_in(home, country)
+    for url in urls:
+        if found or time.time() > deadline:
+            break
+        found = whatsapp_in(_page(url), country)
+    return found
+
+
 def fetch_site(site, country=""):
     """Visit home + contact/about pages. Returns dict with emails, whatsapp, text."""
     emails, was, texts = [], [], []

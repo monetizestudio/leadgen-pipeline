@@ -10,6 +10,8 @@ Two kinds of ping, so Azeem can ignore everything except the red ones when busy:
   crashes (Claude fixes those, not Azeem).
 Auto-replies, out-of-office, bounces and "not interested" send NO ping at all (logged in Notion only).
 """
+import datetime as dt
+
 import requests
 
 from . import config, notion
@@ -49,11 +51,22 @@ def action(title, message, tags="rotating_light"):
     push(f"🔴 ACTION: {title}", message, priority="urgent", tags=tags)
 
 
-def check_booking(name, why):
-    """Calendly's booking emails go to Azeem's main Gmail, which the pipeline can't read. So every time a lead
-    gets the booking link, Azeem gets this ping, checks Calendly/his calendar, and tells Claude "X booked"."""
-    push(f"📅 CHECK: did {name} book?", f"{why}\nIf they booked on Calendly, tell Claude \"{name} booked\" "
-         "and it goes to Meeting.", priority="high", tags="calendar")
+def alert(kind, title, message):
+    """One of the fixed kinds of pipeline/alert.py, straight from a GitHub run. Also saved in the Notion table
+    "Phone alerts". Wording rules: project file alerts/phone-alerts.md. Never raises, prints no text."""
+    from . import alert as alerts
+    try:
+        day_ago = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=20)).isoformat(timespec="seconds")
+        if notion.query(config.ALERTS_DB, {"and": [{"property": "Title", "title": {"equals": title}},
+                                                   {"property": "Sent at", "date": {"on_or_after": day_ago}}]}):
+            return                              # one alert for one problem
+        ok = alerts.post(alerts.body(kind, title, message, notion.private_channel()))
+        now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        notion._req("POST", "/pages", json={"parent": {"database_id": config.ALERTS_DB}, "properties": {
+            "Title": notion.title(title), "Message": notion.text(message), "Kind": notion.select(kind),
+            "Status": notion.select("Sent" if ok else "Failed"), "Sent at": {"date": {"start": now}}}})
+    except Exception as e:
+        print(f"[notify] alert failed: {type(e).__name__}")
 
 
 def fyi(title, message, tags=""):

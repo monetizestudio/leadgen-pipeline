@@ -11,7 +11,7 @@ wants_audit       "yes", "send it", "show me the audit/sample"  the audit itself
                                                                 the full plan
 ready_to_talk     "let's talk", "happy to chat", "call me"      short thanks + booking link (+ offer the audit    Interested   2 days
                                                                 as prep)
-time_proposed     "Tuesday 3pm works", "how about next week"    confirm + ask them to lock the slot on the link   Interested   1 day
+time_proposed     "Tuesday 3pm works", "how about next week"    never agree a time: ask them to pick it on link   Interested   1 day
                                                                 (so the Zoom invite lands); ping Azeem
 wants_details     "what exactly do you do / how does it work"   2-4 plain sentences on what we do for businesses  Interested   3 days
                                                                 like theirs + offer the audit + booking link
@@ -30,9 +30,8 @@ other             anything unclear                              draft only + lou
 Follow-up replies (the lead writes again after our answer) go through the same playbook with the whole
 conversation as context, up to MAX_AUTO_REPLIES per lead; after that it is held for a human.
 Leads waiting on a booking get NUDGES[0] after their next-touch date, then NUDGES[1] four days later, then stop.
-Booking check: Calendly's booking emails reach Azeem's main Gmail, not the outreach inbox this code reads, so
-every email that carries the booking link also sends Azeem a "📅 CHECK: did X book?" ping. He checks and tells
-Claude "X booked"; Claude sets Status Meeting.
+Booking check: Calendly's booking emails reach Azeem's main Gmail, not the outreach inbox this code reads. Claude
+or Azeem checks there, and Claude sets Status Meeting.
 Claude can also hand-write the next email for any lead: put the text in the lead's "Send next" field in Notion
 and the next reply check sends it in the same email thread ("{link}" becomes the booking link).
 """
@@ -54,6 +53,15 @@ PLAYBOOK = {
 # legacy names the AI may still use
 ALIASES = {"interested": "ready_to_talk", "question": "wants_details", "phone_call": "ready_to_talk",
            "call": "ready_to_talk", "audit": "wants_audit", "later": "not_now", "unsubscribe": "not_interested"}
+
+# Last line of the "Interested lead" alert: what we did, and what is left for Azeem (prices and times stay with them)
+TOLD_THEM = "I sent them the booking link."
+TELL_AZEEM = {
+    "price": "They asked the price. I gave no number and sent the booking link. Tell me if you want to quote.",
+    "time_proposed": "They suggested a time. I sent the booking link. Tell me if that time works for you.",
+    "says_booked": "They say they booked. Please check Calendly and tell me.",
+    "referral": "They sent us to someone else. I asked for the introduction.",
+}
 
 MAX_AUTO_REPLIES = 5        # auto answers per lead before a human takes over
 NUDGE_GAPS = (4,)           # days between nudge 1 and nudge 2
@@ -100,7 +108,7 @@ Classify the new message into exactly one intent and write {first}'s reply. JSON
 - "intent": one of wants_audit, ready_to_talk, time_proposed, says_booked, wants_details, price, not_now, referral,
   not_interested, sensitive, other.
   wants_audit = they said yes / send it / show me the audit or a sample, or ask where the audit/PDF is
-  (our email offered an audit of how they could win more enquiries online; the code answers with a call offer).
+  (our email offered to go through how they come across online; the code answers with a call offer).
   ready_to_talk = they want a call or chat (incl. a phone call). time_proposed = they suggest a day/time.
   says_booked = they say they already booked a slot on the link.
   wants_details = they ask what we do or how it works. price = they ask about cost.
@@ -130,8 +138,8 @@ Classify the new message into exactly one intent and write {first}'s reply. JSON
     Do NOT claim you reviewed their Instagram posts unless the conversation says so; it is an audit of how
     their work is presented online.
   ready_to_talk: 40-80 words, thank them, give the link, say they can pick Zoom or a phone call there.
-  time_proposed: 40-70 words, say that time works for {first} if it's open, and ask them to lock it on the
-    link so the invite lands in both calendars.
+  time_proposed: 40-70 words, thank them, never agree to the time or say {first} is free then, and ask them to
+    pick that slot on the link if it shows as open, so the invite lands in both calendars.
   says_booked: 25-50 words, thank them, say {first} is looking forward to it, link only for rescheduling.
   wants_details: 70-120 words, answer plainly (we film/edit cinematic walkthroughs and before/after reveals,
     turn them into Meta ads aimed at homeowners or buyers in their area, and manage the ads), offer the free

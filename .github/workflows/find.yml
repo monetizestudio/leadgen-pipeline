@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       limit:
-        description: "Test only: stop after about this many leads (blank = full run, 25/day x 2 days per region)"
+        description: "Test only: stop after about this many leads (blank = full run)"
         required: false
         default: ""
       region:

@@ -4,6 +4,7 @@
     Failed: 4 (UAE 4)
     Replies: 5
     New leads found: 28 (UAE 10, UK 9, Australia 9)
+    Emails sent: 20, 1 reply
     LinkedIn: 15 invites, 2 accepted
     Waiting for your reply: 3 (names, only on the private channel)
 
@@ -117,6 +118,19 @@ def linkedin_line(runs):
     return text + (f", {numbers} shared a number" if numbers else "")
 
 
+def email_line(runs, replied):
+    """Counted from the send runs since the last report: the US emails go out around or after 9 PM."""
+    if not config.EMAIL_ON:
+        return ""
+    sends = [r for r in runs if (notion.read(r, "Run") or "").startswith("Send ")]
+    text = f"Emails sent: {sum(int(notion.read(r, 'Done') or 0) for r in sends)}"
+    if replied:
+        text += f", {replied} " + ("reply" if replied == 1 else "replies")
+    if any((notion.read(r, "Notes") or "").startswith("EMAILS PAUSED") for r in sends):
+        text += " (stopped to protect the account)"
+    return text
+
+
 def waiting_line(runs, private):
     """The WhatsApp run notes the leads whose chat was still unread: "Waiting for Azeem: A; B."."""
     for r in runs:
@@ -148,7 +162,9 @@ def build(day, private=False):
         {"timestamp": "created_time", "created_time": {"on_or_after": start.isoformat()}},
         {"timestamp": "created_time", "created_time": {"before": end.isoformat()}}]})
     by_channel = {c: [r for r in runs if notion.read(r, "Channel") == c]
-                  for c in ("Directories find", "LinkedIn", "WhatsApp")}
+                  for c in ("Directories find", "Directories send", "LinkedIn", "WhatsApp")}
+    email_replies = notion.query(config.LEADS_DB, {"and": [
+        {"property": "Channel", "select": {"equals": "Email"}}, _on("Date replied", iso)]}) if config.EMAIL_ON else []
     due = notion.query(config.LEADS_DB, {"and": [
         {"property": "Channel", "select": {"equals": "WhatsApp"}},
         {"property": "Status", "select": {"equals": "Contacted"}},
@@ -158,6 +174,7 @@ def build(day, private=False):
         lines.append(f"Failed: {line(failed)}")
     lines += [f"Replies: {len(replied)}",
               f"New leads found: {line(found)}" + ("" if found else search_note(by_channel["Directories find"])),
+              email_line(by_channel["Directories send"], len(email_replies)),
               linkedin_line(by_channel["LinkedIn"])]
     lines.append(waiting_line(by_channel["WhatsApp"], private))
     return "\n".join(l for l in lines if l) + "\n\n" + tomorrow_line(tomorrow, len(due))

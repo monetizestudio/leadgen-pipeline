@@ -1,6 +1,6 @@
 name: Send test lead email
 
-# Sends the first outreach email to one TEST lead (Leads row with Fit notes starting "TEST LEAD"),
+# Sends the next outreach email (first, or the follow-up after it) to one TEST lead (Leads row with Fit notes starting "TEST LEAD"),
 # exactly as a real lead gets it. Replies are then handled by "Check replies" like any lead.
 on:
   workflow_dispatch:

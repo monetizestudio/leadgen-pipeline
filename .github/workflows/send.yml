@@ -1,9 +1,18 @@
 name: Send emails
 
+# 28 Dec 2026: cold email is back on, 20 a day for all regions together (pipeline/config.py EMAIL_WEEKLY_CAP).
+# Each region starts at 9 AM its own time plus a catch-up 3 hours later. GitHub often starts hours late, so
+# pipeline/send.py checks the local hour, the weekday and what already went out before it sends anything.
 on:
-  # 4 Dec 2026: cold email is OFF (WhatsApp only, Azeem). The daily region schedules were removed; this
-  # workflow can still be started by hand, and pipeline/send.py does nothing while config.WHATSAPP_ONLY is True.
-  # Old schedule (Karachi): AU 3:17 AM, UAE 10:17 AM, UK 1:47 PM, US 7:17 PM, each + catch-up 3 h later.
+  schedule:
+    - cron: "17 22 * * *"   # Australia
+    - cron: "17 1 * * *"
+    - cron: "17 5 * * *"    # UAE
+    - cron: "17 8 * * *"
+    - cron: "47 8 * * *"    # UK
+    - cron: "47 11 * * *"
+    - cron: "17 14 * * *"   # US and Canada
+    - cron: "17 17 * * *"
   workflow_dispatch:
     inputs:
       region:
@@ -12,7 +21,7 @@ on:
         type: choice
         options: [australia, uae, uk, na]
       max:
-        description: "Max new emails this run (blank = whatever is still owed of today's 25; use 2 for a test)"
+        description: "Max new emails this run (blank = what is left of today's share; use 2 for a test)"
         required: false
         default: ""
 

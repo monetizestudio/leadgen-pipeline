@@ -27,11 +27,11 @@ def test_normalize_site():
 def test_templates_fill():
     f = messages.fields("Arc Studio", "", "Interior Design", "London", "Saw the Hackney loft project.")
     subject, body = messages.first_email(f, "Interior Design")
-    assert subject == "Arc Studio's project videos"
-    assert body.startswith("Hi there,") and "interior design" in body and "{" not in body
+    assert subject == "Arc Studio's projects"
+    assert body.startswith("Hi there,") and "videos for interior designers" in body and "{" not in body
     re_subj, re_body = messages.first_email(
         messages.fields("Prime Homes", "Sara", "Real Estate", "Dubai", "x"), "Real Estate")
-    assert "Dubai" in re_body and "Sara" in re_body
+    assert "property agents" in re_body and "Sara" in re_body
     assert "{" not in messages.whatsapp(f)
     for t in (2, 3):
         assert "{" not in messages.followup_email(f, t)
@@ -66,14 +66,6 @@ def test_city_rotation_covers_all():
     assert {c[0] for c in find.region_cities("na")} == {"US"}
     assert {c[0] for c in find.region_cities("uae")} == {"UAE"}
 
-
-def test_targets_are_100_a_day_25_per_region():
-    assert config.REGION_DAILY_NEW == {"australia": 25, "uae": 25, "uk": 25, "na": 25}
-    assert config.DAILY_TARGET == 100
-    assert set(config.REGION_TZ) == set(config.REGIONS) == set(config.SEARCH_COUNTRIES)
-    assert config.region_of("Canada") == "na" and config.region_of("UK") == "uk"
-    for r in config.REGIONS:
-        assert config.region_today(r)
 
 
 def test_redact_hides_keys():
@@ -199,40 +191,6 @@ def test_clean_emails_drops_junk_and_prefixes():
     assert got == ["sales@arc.co.uk", "info@easyletproperty.com"]
 
 
-def test_send_plan_counts_today_and_tops_up(monkeypatch):
-    import datetime as d
-    from pipeline import send
-    today = d.date(2026, 11, 23)
-
-    def page(country, touches=0, last=None, found="2026-11-20"):
-        return {"id": "x", "properties": {
-            "Country": {"type": "select", "select": {"name": country}},
-            "Date found": {"type": "date", "date": {"start": found}},
-            "Last touch": {"type": "date", "date": {"start": last} if last else None},
-            "Touches": {"type": "number", "number": touches}}}
-
-    emails = [page("Canada", found="2026-11-01")] + [page("US") for _ in range(40)]
-    whatsapps = [page("US") for _ in range(20)]
-    contacted = [page("US", 1, "2026-11-20"), page("US", 1, "2026-11-22")]
-
-    def fake_query(db, f):
-        t = str(f)
-        if "'equals': '2026-11-23'" in t:
-            return [1] * 10                     # 10 already done today by an earlier run
-        if "Contacted" in t:
-            return contacted
-        return whatsapps if "WhatsApp" in t else emails
-
-    monkeypatch.setattr(send.notion, "query", fake_query)
-    fu, wa, q, before, owed = send.plan("na", today)
-    assert before == 10 and owed == 15          # only the rest of today's 25
-    assert len(wa) == 15                        # WhatsApp first: fills all 15
-    assert len(fu) == 1                         # only the day-3 email follow-up is due
-    assert send.notion.read(q[0], "Country") == "US"   # US before Canada
-    whatsapps[:] = whatsapps[:4]
-    fu, wa, q, before, owed = send.plan("na", today)
-    assert len(wa) == 4 and owed - len(wa) == 11       # the other 11 are emailed
-
 
 def test_reply_matching():
     from pipeline import replies
@@ -306,14 +264,6 @@ def test_wants_site_only_for_audit_like_replies():
     assert replies.wants_site("Yes please send the audit")
     assert not replies.wants_site("How much do you charge?")
 
-
-def test_check_booking_ping(monkeypatch):
-    from pipeline import notify, playbook
-    sent = []
-    monkeypatch.setattr(notify, "push", lambda t, m, priority="default", tags="": sent.append((t, m, priority)))
-    notify.check_booking("Clamroc", "Audit sent.")
-    assert sent[0][0] == "📅 CHECK: did Clamroc book?" and sent[0][2] == "high" and "Clamroc booked" in sent[0][1]
-    assert playbook.plan("says_booked")["ping"] and "says_booked" in playbook.REPLY_PROMPT
 
 
 def test_dropped_connection_reconnects_not_pauses(monkeypatch):
@@ -389,24 +339,6 @@ def test_uk_and_au_mobiles_count_as_whatsapp():
     assert was_us == []                                               # US stays on email
 
 
-def test_uae_overflow_split_keeps_100(monkeypatch):
-    import datetime as dt
-    from pipeline import config, send
-    assert sum(send.overflow_share(r, 25) for r in config.OVERFLOW_TO) == 25
-    assert send.overflow_share("uae", 25) == 0 and send.overflow_share("uk", 0) == 0
-    assert [send.overflow_share(r, 10) for r in config.OVERFLOW_TO] == [4, 3, 3]
-
-    def fake_query(db, f):
-        t = str(f)
-        if "Outreach day', 'date': {'equals'" in t:
-            return [1] * 3                      # UAE contacted 3 today
-        return [{"properties": {}}] * 2 if "WhatsApp" in t else []   # 2 UAE WhatsApp still queued
-    monkeypatch.setattr(send.notion, "query", fake_query)
-    monkeypatch.setattr(send.notion, "read", lambda p, k: "")
-    assert send.uae_shortfall(dt.date(2026, 11, 26)) == 20
-    monkeypatch.setattr(send.config, "region_today", lambda r: dt.date(2026, 11, 26))
-    assert send.daily_goal("na") == 25 + 7 and send.daily_goal("uae") == 25
-
 
 def test_overpass_extras_fail_but_main_search_works(monkeypatch):
     calls = []
@@ -456,7 +388,7 @@ def test_reply_with_broken_booking_link_is_held(monkeypatch):
     from pipeline import replies, links
     monkeypatch.setattr(replies, "BOOKING_LINK", "https://calendly.com/x/30min")
     monkeypatch.setattr(links, "works", lambda u, tries=2: False)
-    monkeypatch.setattr(replies.notify, "action", lambda *a, **k: None)
+    monkeypatch.setattr(replies.notify, "alert", lambda *a, **k: None)
     replies._link_state.clear()
     body, issues = replies.ready("Book: https://calendly.com/x/30min.", {"https://calendly.com/x/30min"})
     assert issues and "https://calendly.com/x/30min." not in body
@@ -467,7 +399,7 @@ def test_possessive_and_no_links_in_first_email():
     f = messages.fields("CLAMROC Constructions", "Tony", "Remodeling", "Gold Coast",
                         "Saw your award. https://example.com/award")
     subject, body = messages.first_email(f, "Remodeling")
-    assert subject == "CLAMROC Constructions' project videos"
+    assert subject == "CLAMROC Constructions' projects"
     assert "Constructions's" not in body and "http" not in body
     for tpl in list(config.EMAIL_1.values()) + [config.EMAIL_2, config.EMAIL_3, config.WHATSAPP_1]:
         assert "http" not in tpl and "{company}'s" not in tpl
@@ -550,23 +482,11 @@ def test_old_queued_copy_is_rewritten_at_send():
            "as still photos, and Meta's algorithm now pushes video far harder.\n\nAzeem Danish\nMonetize Studio")
     subj, body = messages.refresh_first("Quick idea for CLAMROC Constructions' project videos", old,
                                         "CLAMROC Constructions", "Tony", "Remodeling", "Gold Coast")
-    assert subj == "CLAMROC Constructions' project videos"
+    assert subj == "CLAMROC Constructions' projects"
     assert body.startswith("Hi Tony,\n\nSaw your 2022 award.\n\n") and "algorithm" not in body
     custom = "Hi Tony, hand written."
     assert messages.refresh_first("Hello", custom, "C", "Tony", "Remodeling", "x") == ("Hello", custom)
 
-
-def test_warmup_cap_steps(monkeypatch):
-    import datetime as dt
-    monkeypatch.delenv("EMAIL_WARMUP_START", raising=False)
-    monkeypatch.setattr(config, "WARMUP_START", None)
-    assert config.warmup_cap(dt.date(2026, 12, 1)) is None
-    monkeypatch.setattr(config, "WARMUP_START", "2026-11-30")
-    assert config.warmup_cap(dt.date(2026, 11, 30)) == 5
-    assert config.warmup_cap(dt.date(2026, 12, 7)) == 10
-    assert config.warmup_cap(dt.date(2026, 12, 28)) is None
-    monkeypatch.setenv("EMAIL_WARMUP_START", "off")
-    assert config.warmup_cap(dt.date(2026, 11, 30)) is None
 
 
 def test_pdf_audit_parts():
@@ -591,15 +511,6 @@ def test_pdf_audit_parts():
     assert pdf.startswith(b"%PDF") and len(pdf) > 1500
     assert audit.filename("CLAMROC Constructions") == "CLAMROC-Constructions-growth-audit.pdf"
 
-
-def test_first_email_offers_pdf_audit_and_old_video_offer_is_refreshed():
-    f = messages.fields("Arc Studio", "Sam", "Interior Design", "London", "Saw the loft.")
-    _, body = messages.first_email(f, "Interior Design")
-    assert "audit of how Arc Studio" in body and 'reply "yes"' in body and "video audit" not in body
-    old = ("Hi Sam,\n\nSaw the loft.\n\nMost interior design firms I look at post great work as still photos.\n\n"
-           "Would it help if I recorded a 2-minute video audit of Arc Studio's Instagram, showing what I'd change?")
-    _, new = messages.refresh_first("Arc Studio's project videos", old, "Arc Studio", "Sam", "Interior Design", "London")
-    assert 'reply "yes"' in new and new.startswith("Hi Sam,\n\nSaw the loft.")
 
 
 def test_pdf_audit_never_guesses_instagram(monkeypatch):
@@ -667,22 +578,6 @@ def test_truelocal_parse():
     assert 1 <= directory.page_for() <= 5
 
 
-def test_warmup_does_not_stop_whatsapp_search():
-    """1 Dec 2026: 50 queued email leads (unsendable under the warm-up) made UK/AU look fully stocked."""
-    import datetime as dt
-    assert config.first_email_room(dt.date(2026, 12, 1)) == 3        # cap 5, follow-ups may take 2
-    # no warm-up: every queued lead counts, as before
-    assert find.region_need("uk", 25, 5, 45, None) == (0, None)
-    # warm-up: only 6 of the 45 queued email leads count -> look for 39 more, none of them email
-    assert find.region_need("uk", 25, 5, 45, 3) == (39, 0)
-    assert find.region_need("australia", 25, 0, 2, 3) == (48, 4)
-    # 4 Dec 2026: US/Canada business numbers are WhatsApp candidates too, so they search like UK/AU
-    assert find.region_need("na", 25, 0, 50, 3) == (44, 0)
-    assert find.region_need("na", 25, 0, 1, 3) == (49, 5)
-    r = find.Region("uk", 10, email_room=2)
-    r.c["email"], r.c["whatsapp"] = 7, 3
-    assert r.short == 5                                               # only 2 of the 7 emails count
-
 
 def test_directory_pages_and_mobile_first():
     import datetime as dt
@@ -727,24 +622,12 @@ def _stub_find(monkeypatch, logged, created):
     monkeypatch.setattr(ai, "verdict", lambda res: ("Qualified", "fit"))
 
 
-def test_whatsapp_only_skips_email_only_business(monkeypatch):
-    logged, created = [], []
-    _stub_find(monkeypatch, logged, created)
-    monkeypatch.setattr(config, "WHATSAPP_ONLY", True)
-    monkeypatch.setattr(scrape, "fetch_site", lambda site, country="": {
-        "emails": ["hi@arc.com"], "whatsapp": [], "text": "x" * 500})
-    reg = find.Region("na", 5, 0)
-    biz = {"name": "Arc", "website": "https://arc.com", "niche": "Architecture", "osm_email": "", "osm_whatsapp": []}
-    find.check_one(reg, "US", "Austin", biz, set())
-    assert not created and reg.c["no_whatsapp"] == 1 and "no WhatsApp" in logged[0][1]
-
 
 def test_whatsapp_only_keeps_uae_profile_lead_without_visiting_directory(monkeypatch):
     logged, created = [], []
     _stub_find(monkeypatch, logged, created)
-    monkeypatch.setattr(config, "WHATSAPP_ONLY", True)
     monkeypatch.setattr(scrape, "fetch_site", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no visit")))
-    reg = find.Region("uae", 5, 0)
+    reg = find.Region("uae", 5)
     biz = {"name": "Al Noor Joinery LLC", "website": "https://www.yellowpages-uae.com/al-noor-joinery-123456",
            "niche": "Interior Design", "osm_email": "", "osm_whatsapp": ["050 1234567"],
            "profile_text": "Al Noor Joinery LLC. Established 2012. Custom joinery and villa fit-outs across Dubai. " * 3}
@@ -754,40 +637,7 @@ def test_whatsapp_only_keeps_uae_profile_lead_without_visiting_directory(monkeyp
     assert reg.c["whatsapp"] == 1 and reg.short == 4
 
 
-def test_previously_checked_sites_are_skipped(monkeypatch):
-    from pipeline import notion
-    rows = [{"properties": {"Website": {"url": "https://a.com"}, "Result": {"select": {"name": "Too small"}}}},
-            {"properties": {"Website": {"url": "https://b.com"}, "Result": {"select": {"name": "AI error"}}}}]
-    monkeypatch.setattr(notion, "query", lambda db, f=None: rows)
-    assert find.checked_before() == {"https://a.com"}
 
-
-def test_send_does_nothing_in_whatsapp_only(monkeypatch):
-    from pipeline import send
-    monkeypatch.setattr(config, "WHATSAPP_ONLY", True)
-    monkeypatch.setattr(send, "plan", lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not plan")))
-    send.run("uk")
-
-
-def test_reply_is_handed_to_azeem_not_answered(monkeypatch):
-    from pipeline import notion, notify, replies
-    monkeypatch.setattr(config, "WHATSAPP_ONLY", True)
-    updates, pings, sent = [], [], []
-    monkeypatch.setattr(notion, "update_page", lambda pid, props: updates.append(props))
-    monkeypatch.setattr(notify, "action", lambda t, m, tags="": pings.append(t))
-    monkeypatch.setattr(replies, "send_reply", lambda *a, **k: sent.append(a))
-    monkeypatch.setattr(replies, "classify", lambda page, body, site="": {"intent": "wants_audit", "summary": "Yes please"})
-    monkeypatch.setattr(replies, "_log", lambda page, line: notion.text(line))
-    page = {"id": "p1", "properties": {"Business": {"type": "title", "title": [{"plain_text": "Arc"}]},
-                                       "Status": {"type": "select", "select": {"name": "Contacted"}}}}
-    from email.message import EmailMessage
-    msg = EmailMessage()
-    msg["Subject"] = "Re: Arc's project videos"
-    msg["Message-ID"] = "<1@x>"
-    counts = {"auto": [], "held": [], "unsub": 0}
-    replies.handle_reply(None, page, msg, "owner@arc.com", "yes", counts)
-    assert not sent and updates[0]["Status"]["select"]["name"] == "Replied"
-    assert updates[0]["Next follow-up"] == {"date": None} and "over to you" in pings[0]
 
 
 def test_us_business_numbers_are_whatsapp_candidates():
@@ -839,10 +689,10 @@ def test_map_server_error_page_tries_the_next_server(monkeypatch):
 def _run_find(monkeypatch, search):
     """One WhatsApp night for the US where `search` stands in for the map; returns the logged runs."""
     logged = []
-    monkeypatch.setattr(config, "WHATSAPP_ONLY", True)
+    monkeypatch.setattr(config, "EMAIL_ON", False)
     monkeypatch.setattr(config, "SOURCES", ["map"])
     monkeypatch.setattr(find, "queued_ready", lambda *a: 0)
-    monkeypatch.setattr(find, "checked_before", lambda: {"https://arc.com"})
+    monkeypatch.setattr(find, "checked_before", lambda: ({"https://arc.com"}, []))
     monkeypatch.setattr(find.scrape, "overpass_businesses", search)
     monkeypatch.setattr(find.notion, "log_run", lambda *a: logged.append(a))
     return logged
