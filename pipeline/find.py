@@ -2,7 +2,7 @@
 
 WhatsApp comes first: each region's WhatsApp queue is topped up to config.wa_queue_per_region, checking as many
 businesses as it takes. A business with only an email is put aside. When WhatsApp is done, the email part tops up
-each region's email queue (EMAIL_QUEUE_PER_REGION) with the ones put aside, tonight's and earlier nights', and
+each region's email queue (config.email_queue_per_region) with the ones put aside, tonight's and earlier nights', and
 every one of them gets a thorough WhatsApp search first (scrape.deep_whatsapp).
 Regions take turns city by city, so one big city can't eat the night.
 
@@ -294,12 +294,17 @@ def run(limit=None, only=None, round_no=0, night=None):
     started = time.time()
     directory.ROUND = round_no      # continuation rounds read the next directory pages
     night = night or dt.date.today().isoformat()     # the date this night's search started
-    regions = []
+    regions, today = [], dt.date.today()
+    ready = {name: (queued_ready(name, "WhatsApp"), queued_ready(name, "Email")) for name in config.REGIONS}
+    waiting_wa = sum(wa for wa, _ in ready.values())
+    wa_paused = waiting_wa > config.WA_PAUSE_SEARCH_ABOVE
+    if wa_paused:
+        print(f"{waiting_wa} WhatsApp leads are still waiting, so tonight adds none")
     for name in config.REGIONS:
-        ready_wa, ready_email = queued_ready(name, "WhatsApp"), queued_ready(name, "Email")
+        ready_wa, ready_email = ready[name]
         on = not only or name == only
-        need = max(0, config.wa_queue_per_region(dt.date.today()) - ready_wa) if on else 0
-        email_need = max(0, config.EMAIL_QUEUE_PER_REGION - ready_email) if on and config.EMAIL_ON else 0
+        need = max(0, config.wa_queue_per_region(today) - ready_wa) if on and not wa_paused else 0
+        email_need = max(0, config.email_queue_per_region(today) - ready_email) if on and config.EMAIL_ON else 0
         regions.append(Region(name, need, email_need))
         print(f"{name}: {ready_wa} WhatsApp + {ready_email} email leads ready, need {need} WhatsApp + {email_need} email")
     if limit:  # test run: spread a small total across regions
@@ -376,6 +381,8 @@ def run(limit=None, only=None, round_no=0, night=None):
     result = "Done" if not short else ("Partial" if found or ran_dry else "Failed")
     notes = f"{found}/{total_need} WhatsApp leads and {emails} email leads queued in {mins} min, {checked} businesses checked. " + \
         " | ".join(r.summary() for r in regions)
+    if wa_paused:
+        notes = f"No WhatsApp search tonight: {waiting_wa} WhatsApp leads are still waiting. " + notes
     if ran_dry:
         notes = f"{RAN_DRY}: add cities to config.CITIES. " + notes
     if (out_of_time() or wa_unfinished) and short:

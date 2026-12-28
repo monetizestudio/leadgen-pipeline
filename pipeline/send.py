@@ -316,15 +316,13 @@ def bounce_share(leads, today):
 
 
 def plan(region, today, leads):
-    """(follow-ups due, email leads waiting) for one region. Best fit first; US before Canada."""
+    """(follow-ups due, email leads waiting) for one region. Best fit first."""
     mine = [p for p in leads if _in_region(p, region) and notion.read(p, "Channel") == "Email" and not _is_test(p)]
     followups = [(p, _touches(p) + 1) for p in mine if notion.read(p, "Status") == "Contacted"
                  and _touches(p) in (1, 2) and _due(p, _touches(p) + 1, today)]
     followups.sort(key=lambda x: notion.read(x[0], "Last touch"))
     queued = [p for p in mine if notion.read(p, "Status") == "Queued" and not held(p)]
-    first = config.SEARCH_COUNTRIES[region]
-    queued.sort(key=lambda p: (notion.read(p, "Country") not in first, -(notion.read(p, "Fit score") or 0),
-                               notion.read(p, "Date found") or ""))
+    queued.sort(key=lambda p: (-_score(p), notion.read(p, "Date found") or ""))
     return followups, queued
 
 
