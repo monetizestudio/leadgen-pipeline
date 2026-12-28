@@ -346,3 +346,16 @@ def test_waiting_whatsapp_leads_count_even_with_an_old_outreach_day(monkeypatch)
     find.queued_ready("uk", "WhatsApp")
     find.queued_ready("uk", "Email")
     assert "Outreach day" not in asked[0] and "Outreach day" in asked[1]
+
+
+def test_automatic_start_serves_open_regions_and_waits_for_the_next(monkeypatch):
+    clock, ran = [dt.datetime(2026, 12, 29, 9, 30, tzinfo=dt.timezone.utc)], []
+    monkeypatch.setattr(send, "_utc_now", lambda: clock[0])
+    monkeypatch.setattr(send, "run", lambda region, max_new=None: ran.append((region, clock[0].hour)))
+    monkeypatch.setattr(send.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + dt.timedelta(seconds=s)))
+    send.auto()                                  # Dubai 1:30 PM, London 9:30 AM; New York opens at 13:00 UTC
+    assert ran == [("uae", 9), ("uk", 9), ("na", 13)]
+    clock[0] = dt.datetime(2027, 1, 2, 12, 0, tzinfo=dt.timezone.utc)      # Saturday
+    ran.clear()
+    send.auto()
+    assert not ran and send.next_opening("australia", clock[0]).date() == dt.date(2027, 1, 4)

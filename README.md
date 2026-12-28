@@ -9,7 +9,8 @@ Runs free on GitHub Actions. No laptop needed.
   and queues 100 leads in Notion (Lead Gen HQ > Leads).
 - **Each region's morning, Monday to Friday:** cold email, 20 a day for all regions together from 28 December 2026,
   40 from 4 January, 60 from 11 January, follow-ups included. Only businesses where a thorough search found no
-  WhatsApp number. Three follow-ups, on day 3, 7 and 14,
+  WhatsApp number. GitHub starts late, so every start emails
+  all regions that are in business hours and waits for the next one. Three follow-ups, on day 3, 7 and 14,
   then the lead is dropped (Status Dead, a late reply is still read). WhatsApp leads are kept for later offers. Off switch: `EMAIL_ON = False` in `pipeline/config.py`.
   Fit score decides the channel: 9-10 WhatsApp only, and email only after a hand search found no number
   ("Hand search YYYY-MM-DD: no WhatsApp" in Fit notes); 6-8 WhatsApp or else email; 4-5 email only; below 4 dropped.

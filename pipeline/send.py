@@ -8,7 +8,11 @@ Email is the second choice (Azeem, 28 Dec 2026). Before a first email the busine
 WhatsApp number once more: if there is one, the lead moves to the WhatsApp queue. A WhatsApp lead whose number is
 not on WhatsApp moves to email. Nobody who said no, bounced, replied or is on the WhatsApp list gets an email.
 
-Usage:  python -m pipeline.send --region uae        (regions: australia, uae, uk, na)
+GitHub starts scheduled runs up to 11 hours late and skips many, so an automatic start isn't tied to a region: it
+serves every region that is open right now, then waits for the next one to open (config.SEND_WAIT_HOURS).
+
+Usage:  python -m pipeline.send --region auto       (what the schedule runs)
+        python -m pipeline.send --region uae        (regions: australia, uae, uk, na)
         python -m pipeline.send --region uk --max 2  (test: send at most 2 new emails)
 The GitHub logs are public: print counts only, never a name or an address.
 """
@@ -477,12 +481,45 @@ def run(region, max_new=None):
                      "no emails go out.\nAnswer in the project chat and I'll tell you what to click.")
 
 
+def next_opening(region, now):
+    """When this region's next sending day starts, after now. None if there is none in the coming days."""
+    local = now.astimezone(ZoneInfo(config.REGION_TZ[region]))
+    for ahead in range(8):
+        day = local.date() + dt.timedelta(days=ahead)
+        opens = dt.datetime.combine(day, dt.time(config.EMAIL_HOURS[0]), ZoneInfo(config.REGION_TZ[region]))
+        if opens > now and config.email_cap(day):
+            return opens
+    return None
+
+
+def _utc_now():
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def auto():
+    """Email every region that is open now, once, and then each one that opens within SEND_WAIT_HOURS."""
+    stop, served = _utc_now() + dt.timedelta(hours=config.SEND_WAIT_HOURS), set()
+    while True:
+        for region in config.EMAIL_ORDER:
+            local = _utc_now().astimezone(ZoneInfo(config.REGION_TZ[region]))
+            if (region not in served and config.email_cap(local.date())
+                    and config.EMAIL_HOURS[0] <= local.hour < config.EMAIL_HOURS[1]):
+                served.add(region)
+                run(region)
+        coming = [t for r in config.EMAIL_ORDER if r not in served and (t := next_opening(r, _utc_now()))]
+        if not coming or min(coming) > stop:
+            print("No other region opens soon. The next start goes on from here.")
+            return
+        print(f"Waiting for the next region to open at {min(coming).astimezone(dt.timezone.utc):%H:%M} UTC", flush=True)
+        time.sleep(max(0, (min(coming) - _utc_now()).total_seconds()) + 30)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--region", required=True, choices=list(config.REGIONS))
+    ap.add_argument("--region", required=True, choices=["auto", *config.REGIONS])
     ap.add_argument("--max", type=int, default=None, help="test: at most this many new emails this run")
     args = ap.parse_args()
-    run(args.region, args.max)
+    auto() if args.region == "auto" else run(args.region, args.max)
 
 
 if __name__ == "__main__":

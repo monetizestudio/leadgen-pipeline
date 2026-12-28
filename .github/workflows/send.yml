@@ -1,57 +1,32 @@
 name: Send emails
 
 # 28 Dec 2026: cold email is back on, 20 a day for all regions together (pipeline/config.py EMAIL_WEEKLY_CAP).
-# Each region starts at 9 AM its own time plus a catch-up 3 hours later. GitHub often starts hours late, so
-# pipeline/send.py checks the local hour, the weekday and what already went out before it sends anything.
+# GitHub starts scheduled runs up to 11 hours late and skips many (28 Dec: 1 of 4 starts ran, 8 hours late). So a
+# start isn't tied to a region: it emails every region that is in business hours, waits up to 3.5 hours for the next
+# one to open, and counts what already went out that day. To stop everything: disable this workflow AND cancel a
+# run that is waiting.
 on:
   schedule:
-    - cron: "17 22 * * *"   # Australia
-    - cron: "17 1 * * *"
-    - cron: "17 5 * * *"    # UAE
-    - cron: "17 8 * * *"
-    - cron: "47 8 * * *"    # UK
-    - cron: "47 11 * * *"
-    - cron: "17 14 * * *"   # US and Canada
-    - cron: "17 17 * * *"
+    - cron: "17 */2 * * *"
   workflow_dispatch:
     inputs:
       region:
         description: "Region to email"
         required: true
         type: choice
-        options: [australia, uae, uk, na]
+        options: [auto, australia, uae, uk, na]
       max:
         description: "Max new emails this run (blank = what is left of today's share; use 2 for a test)"
         required: false
         default: ""
 
 jobs:
-  pick:
-    runs-on: ubuntu-latest
-    outputs:
-      region: ${{ steps.r.outputs.region }}
-    steps:
-      - id: r
-        env:
-          SCHEDULE: ${{ github.event.schedule }}
-          INPUT_REGION: ${{ github.event.inputs.region }}
-        run: |
-          case "$SCHEDULE" in
-            "17 22 * * *"|"17 1 * * *")  REGION=australia ;;
-            "17 5 * * *"|"17 8 * * *")   REGION=uae ;;
-            "47 8 * * *"|"47 11 * * *")  REGION=uk ;;
-            "17 14 * * *"|"17 17 * * *") REGION=na ;;
-            *)                           REGION="$INPUT_REGION" ;;
-          esac
-          echo "region=$REGION" >> "$GITHUB_OUTPUT"
-
   send:
-    needs: pick
     runs-on: ubuntu-latest
-    timeout-minutes: 240
-    # one run per region at a time, so a catch-up run waits for the main run and never double-sends
+    timeout-minutes: 355
+    # one run at a time, so nobody gets the same email twice; the next start waits its turn
     concurrency:
-      group: send-${{ needs.pick.outputs.region }}
+      group: send-emails
       cancel-in-progress: false
     env:
       NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
@@ -69,7 +44,7 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Send
         env:
-          REGION: ${{ needs.pick.outputs.region }}
+          REGION: ${{ github.event.inputs.region || 'auto' }}
           INPUT_MAX: ${{ github.event.inputs.max }}
         run: |
           ARGS="--region $REGION"
