@@ -232,7 +232,7 @@ def test_whole_night_fills_email_after_whatsapp_and_survives_dry_cities(monkeypa
     created, _ = _find(monkeypatch, {"emails": ["hi@arc.com"], "whatsapp": []})
     runs = []
     monkeypatch.setattr(config, "SOURCES", ["map"])
-    monkeypatch.setattr(find, "queued_ready", lambda region, channel: 0 if channel == "WhatsApp" else 28)
+    monkeypatch.setattr(find, "queued_ready", lambda region, channel: 0 if channel == "WhatsApp" else config.email_queue_per_region(dt.date.today()) - 2)
     monkeypatch.setattr(find, "checked_before", lambda: (set(), []))
     monkeypatch.setattr(find.scrape, "overpass_businesses", lambda *a: [{**BIZ, "niche": "Architecture"}])
     monkeypatch.setattr(notion, "log_run", lambda *a: runs.append(a))
@@ -310,3 +310,19 @@ def test_brand_names_read_naturally():
     assert [messages.brand(n) for n in ("BEAMANS BATHROOMS", "CHROFI", "GSP Designer Kitchens", "Meg Braff Designs, LLC",
             "Geoform Architects Pty Ltd")] == ["Beamans Bathrooms", "CHROFI", "GSP Designer Kitchens",
                                              "Meg Braff Designs", "Geoform Architects"]
+
+
+def test_no_whatsapp_search_while_many_are_waiting(monkeypatch):
+    created, _ = _find(monkeypatch, {"emails": ["hi@arc.com"], "whatsapp": ["447700900123"]})
+    runs = []
+    monkeypatch.setattr(config, "SOURCES", ["map"])
+    monkeypatch.setattr(find, "queued_ready", lambda region, channel: 26 if channel == "WhatsApp" else 999)
+    monkeypatch.setattr(find, "checked_before", lambda: (set(), []))
+    monkeypatch.setattr(find.scrape, "overpass_businesses", lambda *a: pytest.fail("searched"))
+    monkeypatch.setattr(notion, "log_run", lambda *a: runs.append(a))
+    find.run()
+    assert not created and runs[0][4] == "Done" and runs[0][5].startswith("No WhatsApp search tonight: 104")
+
+
+def test_a_week_of_email_leads_is_kept_ready():
+    assert [config.email_queue_per_region(d) for d in (dt.date(2026, 12, 28), dt.date(2027, 1, 4), dt.date(2027, 2, 1))] == [25, 50, 75]
