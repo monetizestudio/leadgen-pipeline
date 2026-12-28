@@ -28,7 +28,7 @@ def fields(company, first_name, niche, city, observation):
         "company_pos": possessive(company),
         "first_name": first_name or "there",
         "niche": config.NICHE_WORD.get(niche, "design"),
-        "audience": config.AUDIENCE.get(niche, "design studios"),
+        "video_types": config.VIDEO_TYPES[kind(niche)],
         "city": city,
         "observation": re.sub(r"\s*https?://\S+", "", observation or "").strip(),   # first emails carry no links
         "sender": config.SENDER_NAME,

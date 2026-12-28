@@ -35,7 +35,7 @@ import requests
 from email.utils import parsedate_to_datetime
 from zoneinfo import ZoneInfo
 
-from . import audit, links, ai, config, notion, notify, playbook, scrape
+from . import audit, links, ai, config, messages, notion, notify, playbook, scrape
 
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 FREE_MAIL = {"gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com",
@@ -216,6 +216,27 @@ def classify(page, theirs, site_text=""):
         return {"intent": "retry", "summary": theirs[:150], "draft": ""}
 
 
+def offered_work(page):
+    """True if our first email offered to send our work (since 28 Dec 2026). Earlier ones offered an audit."""
+    return "send you some of our work" in (notion.read(page, "Message") or "")
+
+
+def work_samples(page):
+    """(email body, links in it) for a lead who said yes to seeing our work, or (None, set()) without a folder link."""
+    try:
+        folder = next(u for line in notion.page_lines(config.WORK_PAGE) for u in links.find(line)
+                      if "drive.google.com" in u)
+    except Exception as e:
+        print(f"[replies] work samples page not readable: {type(e).__name__}")
+        return None, set()
+    niche = "realestate" if notion.read(page, "Niche") == "Real Estate" else "design"
+    body = playbook.WORK_SAMPLES.format(
+        first=notion.read(page, "First name") or "there", company=messages.display_name(notion.read(page, "Business")),
+        folder=folder, website=config.WEBSITE, instagram=config.INSTAGRAM, link=BOOKING_LINK,
+        video_types=config.VIDEO_TYPES[niche].replace(", behind", " or behind"), sender=config.SENDER_NAME.split()[0])
+    return body, {folder, config.WEBSITE, config.INSTAGRAM}
+
+
 def wants_site(theirs):
     """Only fetch their website when the audit is likely needed (saves time on other replies)."""
     return bool(re.search(r"\b(yes|sure|audit|sample|send|show|example|go ahead|please do|interested)\b",
@@ -366,8 +387,11 @@ def handle_reply(box, page, msg, sender, body, counts):
         return True
 
     draft = (res.get("draft") or "").strip()
-    attachment, audit_note = None, ""
-    if intent == "wants_audit":
+    attachment, audit_note, allowed = None, "", {BOOKING_LINK}
+    if intent == "wants_audit" and offered_work(page):
+        draft, work_links = work_samples(page)
+        allowed |= work_links
+    elif intent == "wants_audit":
         # Azeem (29 Nov): a yes gets the audit-on-a-call reply: our business representative presents it on a
         # 15-minute call (their socials, their website, how we can help double their sales) + booking link.
         # config.AUDIT_AS_PDF = True switches back to sending the PDF audit instead.
@@ -382,7 +406,7 @@ def handle_reply(box, page, msg, sender, body, counts):
             draft, audit_note = audit.call_offer(page)
     issues = []
     if draft:
-        draft, issues = ready(draft, {BOOKING_LINK})   # AI drafts may only carry the booking link
+        draft, issues = ready(draft, allowed)   # AI drafts may only carry the booking link
         if issues:
             print(f"[replies] one held: {'; '.join(issues)}")
     subject = msg.get("Subject", notion.read(page, "Subject") or "")
@@ -402,7 +426,7 @@ def handle_reply(box, page, msg, sender, body, counts):
             counts["auto"].append(f"{name} ({intent})")
             if intent != "not_now":
                 notify.alert("Interested lead", f"{name} sounds interested",
-                             f"{_where(page)}\n{summary}\n{playbook.TELL_AZEEM.get(intent, playbook.TOLD_THEM)}")
+                             f"{_where(page)}\n{summary}\n{playbook.TELL_AZEEM.get(intent, playbook.SENT_WORK if len(allowed) > 1 else playbook.TOLD_THEM)}")
             return True
         except Exception as e:
             print(f"[replies] auto-send failed: {config.redact(e)[:120]}")

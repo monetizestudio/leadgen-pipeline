@@ -129,8 +129,8 @@ def test_number_not_on_whatsapp_moves_the_lead_to_email():
 def test_queued_leads_with_an_old_email_get_the_short_one(old):
     body = f"Hi Sam,\n\nSaw the loft.\n\n{old}\n\nAzeem Danish\nMonetize Studio"
     subject, new = messages.refresh_first("Arc's project videos", body, "Arc", "Sam", "Interior Design", "London")
-    assert new.startswith("Hi Sam,\n\nSaw the loft.\n\nI make videos for interior designers.") and subject == "Arc's projects"
-    assert len(new.split()) < 60 and messages.refresh_first(subject, new, "Arc", "Sam", "Interior Design", "x") == (subject, new)
+    assert new.startswith("Hi Sam,\n\nSaw the loft.\n\nI make social media videos. For Arc, I can") and subject == "Arc's projects"
+    assert len(new.split()) < 70 and messages.refresh_first(subject, new, "Arc", "Sam", "Interior Design", "x") == (subject, new)
 
 
 def test_thorough_search_looks_in_buttons_contact_pages_and_link_in_bio(monkeypatch):
@@ -242,3 +242,16 @@ def test_same_alert_is_not_repeated(monkeypatch):
     monkeypatch.setattr(notify.notion, "query", lambda *a: [1])
     monkeypatch.setattr(alert, "post", lambda *a: pytest.fail("sent twice"))
     notify.alert("Needs you", "Gmail blocked our emails", "x")
+
+
+def test_yes_gets_our_work_and_a_missing_folder_link_is_held(monkeypatch):
+    f = messages.fields("Arc Studio", "Sam", "Interior Design", "Leeds", "Saw the mews house.")
+    page = lead("a", "Email", "Contacted", message=messages.first_email(f, "Interior Design")[1])
+    monkeypatch.setattr(replies, "BOOKING_LINK", "https://calendly.com/x/30min")
+    monkeypatch.setattr(replies.notion, "page_lines", lambda i: ["Kitchen Art:", "https://drive.google.com/drive/folders/abc"])
+    body, allowed = replies.work_samples(page)
+    assert replies.offered_work(page) and "https://drive.google.com/drive/folders/abc" in allowed
+    assert set(replies.links.find(body)) == allowed | {"https://calendly.com/x/30min"} and "{" not in body
+    monkeypatch.setattr(replies.notion, "page_lines", lambda i: ["no link"])
+    assert replies.work_samples(page) == (None, set())
+    assert not replies.offered_work(lead("b", "Email", "Contacted", message="Would you like an audit?"))
