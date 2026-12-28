@@ -269,12 +269,13 @@ OPT_OUT = "Not relevant? Just reply 'no' and I won't follow up."
 # Monetize Studio. We turn finished projects into...") and a longer rewrite both landed in SPAM. The same sender with
 # this short shape landed in the INBOX. Keep it short: what we saw, what we do, one question. Before changing the
 # wording, send it to a test inbox first (Actions > Send test lead email).
-AUDIENCE = {
-    "Architecture": "architects",
-    "Interior Design": "interior designers",
-    "Kitchen & Bath": "kitchen and bathroom companies",
-    "Remodeling": "builders and renovators",
-    "Real Estate": "property agents",
+# One pitch for every new lead (Azeem, 28 Dec 2026), the same as the foreign WhatsApp message: the videos a brand's
+# ads leave out, and why they matter (trust). The brand is named at least twice, so someone who has left can say so.
+# Only real past work is claimed: kitchen design brands. English only, Dubai too. Keep it this short: longer versions
+# landed in Gmail spam. Show Azeem any new wording, and test it with test_lead.yml, before it goes to leads.
+VIDEO_TYPES = {
+    "design": "people talking on camera, tips for clients, behind the scenes",
+    "realestate": "people talking on camera, tips for buyers, behind the scenes",
 }
 EMAIL_SUBJECT = {
     "design": "{company_pos} projects",
@@ -282,8 +283,9 @@ EMAIL_SUBJECT = {
 }
 _EMAIL_1 = (
     "Hi {first_name},\n\n{observation}\n\n"
-    "I make videos for {audience}. I can go through how {company} comes across online and tell you what I would "
-    "change. Would that be useful?\n\n"
+    "I make social media videos. For {company}, I can make the ones ads usually leave out: {video_types}. "
+    "They help people trust {company} before they get in touch.\n\n"
+    "We have worked with kitchen design brands. Can I send you some of our work?\n\n"
     "{sender}\nMonetize Studio"
 )
 EMAIL_1 = {"design": _EMAIL_1, "realestate": _EMAIL_1}
@@ -291,16 +293,17 @@ EMAIL_1 = {"design": _EMAIL_1, "realestate": _EMAIL_1}
 # Words of every earlier first email, so queued leads still carrying one get the new copy when they are sent.
 OLD_COPY_MARKERS = ("Meta's algorithm now pushes video", "Agents getting the most buyer enquiries right now",
                     "post great work as still photos", "The agents getting the most buyer enquiries in",
-                    "I run Monetize Studio. We ", "2-minute video audit of", "Would a 2-minute audit of how")
+                    "I run Monetize Studio. We ", "I can go through how ",
+                    "2-minute video audit of", "Would a 2-minute audit of how")
 # What a "yes" to the audit gets. False (Azeem, 29 Nov evening): a reply booking a 15-minute call where our
 # business representative presents the audit (their socials, website, how we can help double their sales).
 # True: the PDF audit is attached instead (pipeline/audit.make).
 AUDIT_AS_PDF = False
 
-EMAIL_2 = ("Hi {first_name}, did my note about {company} reach you? If it's useful, just reply \"yes\" and I'll go "
-           "through what I would change.\n\n{sender}")
-EMAIL_3 = ("Hi {first_name}, last note from me. If marketing isn't a priority right now, no problem at all. "
-           "If it becomes one, I'm a reply away.\n\n{sender}")
+EMAIL_2 = ("Hi {first_name}, did my note about {company} reach you? Just reply \"yes\" and I'll send you some of our "
+           "videos, so you can see what we could make for {company}.\n\n{sender}")
+EMAIL_3 = ("Hi {first_name}, last note from me about {company}. If videos aren't a priority right now, no problem at all. "
+           "If that changes for {company}, I'm a reply away.\n\n{sender}")
 
 # 4 Dec 2026 (Azeem's personal number for now): short, human, ends with a question that makes "no" easy.
 # Keep in sync with FIRST in sender/wa_sender.py.
