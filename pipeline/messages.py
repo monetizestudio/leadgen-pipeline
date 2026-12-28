@@ -11,6 +11,32 @@ def display_name(name):
     return latin if re.search(r"[A-Za-z]", latin) else name
 
 
+def brand(name):
+    """The name a person would use: no "Pty Ltd" or "LLC", and no shouting (MAZZANNA TILES -> Mazzanna Tiles)."""
+    name = display_name(name)
+    name = re.sub(r"[,\s]+(Pty\.?\s+Ltd|Ltd|Limited|LLC|L\.L\.C|Inc)\.?$", "", name, flags=re.I) or name
+    if name.isupper() and " " in name:
+        name = " ".join(w.capitalize() if len(w) > 3 else w for w in name.split())
+    return name
+
+
+SALES_WORDS = re.compile(r"cinematic|video (content|tours?|campaign|could|would)|walkthrough video|meta ads|on meta\b|"
+                         r"visual material|social media", re.I)
+
+
+def clean_observation(text):
+    """A personal line without a link or a sales pitch at its end ("..., which would suit cinematic video on Meta ads").
+    "" if nothing usable is left."""
+    text = re.sub(r"\s*https?://\S+", "", text or "").strip()
+    pitch = list(SALES_WORDS.finditer(text))
+    if not pitch:
+        return text
+    kept = text[:max(text.rfind(",", 0, pitch[-1].start()), 0)].strip()
+    if len(kept.split()) < 5 or kept.startswith("Since ") or SALES_WORDS.search(kept):
+        return ""
+    return kept + "."
+
+
 def possessive(name):
     """CLAMROC Constructions -> CLAMROC Constructions' (not Constructions's)."""
     name = (name or "").strip()
@@ -22,7 +48,7 @@ def kind(niche):
 
 
 def fields(company, first_name, niche, city, observation):
-    company = display_name(company)
+    company = brand(company)
     return {
         "company": company,
         "company_pos": possessive(company),
@@ -30,7 +56,7 @@ def fields(company, first_name, niche, city, observation):
         "niche": config.NICHE_WORD.get(niche, "design"),
         "video_types": config.VIDEO_TYPES[kind(niche)],
         "city": city,
-        "observation": re.sub(r"\s*https?://\S+", "", observation or "").strip(),   # first emails carry no links
+        "observation": clean_observation(observation),   # first emails carry no links
         "sender": config.SENDER_NAME,
     }
 
@@ -38,7 +64,7 @@ def fields(company, first_name, niche, city, observation):
 def first_email(f, niche):
     k = kind(niche)
     subject = config.EMAIL_SUBJECT[k].format(**f)
-    body = config.EMAIL_1[k].format(**f)
+    body = re.sub(r"\n{3,}", "\n\n", config.EMAIL_1[k].format(**f))
     return subject, body
 
 

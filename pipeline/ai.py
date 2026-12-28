@@ -44,6 +44,7 @@ Reply with JSON only, these keys:
   Never mention the person you are writing to by name or in the third person (not "Tony received an award",
   write "you received"). No links or URLs
   (a project, a service, a location, a detail). No generic praise, no invented facts, no exclamation marks.
+  Only what you noticed: never mention video, ads, marketing or what would suit them.
   Example: "Saw the Marina loft conversion on your site, the before/after on that staircase is striking."
 """
 

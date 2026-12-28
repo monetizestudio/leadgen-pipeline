@@ -231,7 +231,7 @@ def work_samples(page):
         return None, set()
     niche = "realestate" if notion.read(page, "Niche") == "Real Estate" else "design"
     body = playbook.WORK_SAMPLES.format(
-        first=notion.read(page, "First name") or "there", company=messages.display_name(notion.read(page, "Business")),
+        first=notion.read(page, "First name") or "there", company=messages.brand(notion.read(page, "Business")),
         folder=folder, website=config.WEBSITE, instagram=config.INSTAGRAM, link=BOOKING_LINK,
         video_types=config.VIDEO_TYPES[niche].replace(", behind", " or behind"), sender=config.SENDER_NAME.split()[0])
     return body, {folder, config.WEBSITE, config.INSTAGRAM}
