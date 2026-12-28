@@ -81,7 +81,7 @@ def test_search_that_ran_out_of_businesses_is_not_called_a_failure():
 def test_plan():
     plan = lambda *d: config.whatsapp_plan(dt.date(*d))  # noqa: E731
     assert plan(2026, 12, 31) == "up to 20 new people" and plan(2027, 1, 4) == "up to 35 new people"
-    assert plan(2027, 1, 8) == "up to 35 new US leads" and plan(2027, 2, 1) == "up to 50 new people"
+    assert plan(2027, 1, 8) == "up to 35 new people" and plan(2027, 2, 1) == "up to 50 new people"
     assert plan(2027, 1, 1) == "" and plan(2027, 1, 2) == ""
 
 
