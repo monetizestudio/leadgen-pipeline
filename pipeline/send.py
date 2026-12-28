@@ -1,10 +1,16 @@
-"""Regional send run: 25 first emails a day per region (Australia, UAE, UK, US), plus day-3 and
-day-7 follow-ups on top. Safe to run more than once a day: it counts what already went out today
-(in that region's time zone) and only sends what's still owed, so a late or retried run fills the gap.
+"""Regional email run: first emails to queued email leads, plus a day-3 and a last day-7 follow-up.
+
+All regions together stay under config.email_cap(day). Every start counts what already went out that day, so a
+late or repeated start only fills what is left. Runs in the order of config.EMAIL_ORDER: places one region can't
+use move on to the next.
+
+Email is the second choice (Azeem, 28 Dec 2026). Before a first email the business's site is searched for a
+WhatsApp number once more: if there is one, the lead moves to the WhatsApp queue. A WhatsApp lead whose number is
+not on WhatsApp moves to email. Nobody who said no, bounced, replied or is on the WhatsApp list gets an email.
 
 Usage:  python -m pipeline.send --region uae        (regions: australia, uae, uk, na)
         python -m pipeline.send --region uk --max 2  (test: send at most 2 new emails)
-WhatsApp leads are left as Queued for the WhatsApp bulk sender (Leads > Channel = WhatsApp).
+The GitHub logs are public: print counts only, never a name or an address.
 """
 import argparse
 import datetime as dt
@@ -13,16 +19,12 @@ import imaplib
 import random
 import smtplib
 import time
-import traceback
 from email.message import EmailMessage
+from zoneinfo import ZoneInfo
 
 import requests
 
 from . import config, messages, notion, notify, scrape
-
-
-def _countries_filter(countries):
-    return {"or": [{"property": "Country", "select": {"equals": c}} for c in countries]}
 
 
 def build(to, subject, body, in_reply_to=None):
@@ -114,14 +116,6 @@ class SentFolder:
             self.box = None
 
 
-def _due(page, touch, today):
-    last = notion.read(page, "Last touch")
-    if not last:
-        return False
-    gap = config.FOLLOWUP_GAP_DAYS[touch]
-    return dt.date.fromisoformat(last[:10]) <= today - dt.timedelta(days=gap)
-
-
 def _fields(page):
     return messages.fields(notion.read(page, "Business"), notion.read(page, "First name"),
                            notion.read(page, "Niche"), notion.read(page, "City"), "")
@@ -193,215 +187,270 @@ class Mailer:
             self.smtp = None
 
 
-def _uncounted_queued(region, channel):
-    pages = notion.query(config.LEADS_DB, {"and": [
-        _countries_filter(config.REGIONS[region]),
-        {"property": "Channel", "select": {"equals": channel}},
-        {"property": "Status", "select": {"equals": "Queued"}},
-        {"property": "Outreach day", "date": {"is_empty": True}}]})
-    first = config.SEARCH_COUNTRIES[region]     # US before Canada, then oldest first
-    pages.sort(key=lambda p: (0 if notion.read(p, "Country") in first else 1, notion.read(p, "Date found") or ""))
-    return pages
+def _touches(page):
+    return int(notion.read(page, "Touches") or 0)
 
 
-def uae_shortfall(today=None):
-    """UAE slots today that UAE leads can't fill: 25 - (done today + queued and not yet counted).
-    Stable across the day: before the UAE run the queue covers it, after the run 'done' does."""
-    today = today or config.region_today(config.OVERFLOW_FROM)
-    countries = config.REGIONS[config.OVERFLOW_FROM]
-    done = len(notion.query(config.LEADS_DB, {"and": [
-        _countries_filter(countries),
-        {"property": "Outreach day", "date": {"equals": today.isoformat()}}]}))
-    ready = len(_uncounted_queued(config.OVERFLOW_FROM, "WhatsApp")) + \
-        len(_uncounted_queued(config.OVERFLOW_FROM, "Email"))
-    return max(0, config.REGION_DAILY_NEW[config.OVERFLOW_FROM] - done - ready)
+def _is_test(page):
+    return (notion.read(page, "Fit notes") or "").startswith("TEST LEAD")
 
 
-def overflow_share(region, shortfall):
-    """This region's part of the UAE shortfall, split evenly (remainder to the first regions listed)."""
-    to = config.OVERFLOW_TO
-    if region not in to or shortfall <= 0:
-        return 0
-    base, extra = divmod(shortfall, len(to))
-    return base + (1 if to.index(region) < extra else 0)
+def _in_region(page, region):
+    return notion.read(page, "Country") in config.REGIONS[region]
 
 
-def daily_goal(region):
-    """Today's new-contact goal: 25, plus a share of whatever UAE can't fill (so the total stays 100)."""
-    goal = config.REGION_DAILY_NEW[region]
-    if region in config.OVERFLOW_TO:
-        try:
-            goal += overflow_share(region, uae_shortfall())
-        except Exception as e:  # never let the overflow check stop a normal run
-            print(f"[send] UAE overflow check failed, sending the normal 25: {config.redact(e)[:120]}")
-    return goal
+def _due(page, touch, today):
+    """This follow-up's turn has come, and the last email is recent enough to follow up on."""
+    last = notion.read(page, "Last touch")
+    if not last:
+        return False
+    days = (today - dt.date.fromisoformat(last[:10])).days
+    return config.FOLLOWUP_GAP_DAYS[touch] <= days <= config.FOLLOWUP_MAX_AGE_DAYS
 
 
-def plan(region, today, max_new=None, goal=None):
-    """What this run should do: (follow-ups, WhatsApp leads to save, email leads, done today, still owed).
-    A region's 25 a day = WhatsApp leads saved for Azeem's Sunday batch (first priority) + first emails.
-    Counting what already went out today (region time, "Outreach day") makes repeat/late runs safe."""
-    countries = config.REGIONS[region]
-    done_today = len(notion.query(config.LEADS_DB, {"and": [
-        _countries_filter(countries),
-        {"property": "Outreach day", "date": {"equals": today.isoformat()}}]}))
-    goal = config.REGION_DAILY_NEW[region] if goal is None else goal
-    owed = max(0, goal - done_today)
-    if max_new is not None:
-        owed = min(owed, max_new)
-    whatsapp = _uncounted_queued(region, "WhatsApp")[:owed]
-    queued = _uncounted_queued(region, "Email")
-    contacted = notion.query(config.LEADS_DB, {"and": [
-        _countries_filter(countries), {"property": "Channel", "select": {"equals": "Email"}},
-        {"property": "Status", "select": {"equals": "Contacted"}}]})
-    followups = []
-    for p in contacted:
-        touches = int(p["properties"]["Touches"]["number"] or 0)
-        if touches in (1, 2) and _due(p, touches + 1, today):
-            followups.append((p, touches + 1))
-    return followups[:config.MAX_FOLLOWUPS_PER_RUN], whatsapp, queued, done_today, owed
+def sent_today(leads, today):
+    """{region: emails sent today}, first emails and follow-ups. Both set Last touch to the region's own date."""
+    out = dict.fromkeys(config.REGIONS, 0)
+    for p in leads:
+        region = config.region_of(notion.read(p, "Country"))
+        if (region and notion.read(p, "Channel") == "Email" and _touches(p) and not _is_test(p)
+                and (notion.read(p, "Last touch") or "")[:10] == today.isoformat()):
+            out[region] += 1
+    return out
 
 
-def emails_sent_today(region, today):
-    """First emails + follow-ups this region already sent today (both set Last touch to today)."""
-    return len(notion.query(config.LEADS_DB, {"and": [
-        _countries_filter(config.REGIONS[region]),
-        {"property": "Channel", "select": {"equals": "Email"}},
-        {"property": "Last touch", "date": {"equals": today.isoformat()}}]}))
+def day_full(today, cap):
+    """Two regions can be sending at the same time (GitHub starts late), so the day's total is read again."""
+    rows = notion.query(config.LEADS_DB, {"and": [{"property": "Channel", "select": {"equals": "Email"}},
+                                                  {"property": "Last touch", "date": {"equals": today.isoformat()}}]})
+    return sum(sent_today(rows, today).values()) >= cap
+
+
+def allowance(region, cap, sent):
+    """Emails this region may still send today. The places left by earlier regions are shared between this region
+    and the later ones, so 20 a day is 5, 5, 5, 5, or 5, 0, 8, 7 when the UAE has nobody to email."""
+    at = config.EMAIL_ORDER.index(region)
+    before = sum(sent[r] for r in config.EMAIL_ORDER[:at])
+    left_regions = len(config.EMAIL_ORDER) - at
+    share = -(-max(0, cap - before) // left_regions)          # rounded up
+    return max(0, min(share - sent[region], cap - sum(sent.values())))
+
+
+SHARED_HOSTS = ("yellowpages", "facebook.", "instagram.", "linktr.ee", "google.", "wixsite.", "business.site")
+
+
+def company_keys(page):
+    """What identifies the company behind a lead: its email address, and the domain of its email and website."""
+    from .replies import FREE_MAIL, _domain
+    mail = (notion.read(page, "Email") or "").strip().lower()
+    keys = {mail} if mail else set()
+    for d in (_domain(mail), _domain(notion.read(page, "Website") or "")):
+        if d and d not in FREE_MAIL and not any(h in d for h in SHARED_HOSTS):
+            keys.add(d)
+    return keys
+
+
+def off_limits(leads):
+    """{company key: lead ids} of everyone a first email must not reach: every lead that isn't itself a waiting
+    email lead. That covers WhatsApp leads, people who said no, replied or bounced, and companies already emailed."""
+    out = {}
+    for p in leads:
+        if notion.read(p, "Channel") == "Email" and notion.read(p, "Status") == "Queued":
+            continue
+        for k in company_keys(p):
+            out.setdefault(k, set()).add(p["id"])
+    return out
+
+
+def is_taken(page, taken):
+    return any(taken.get(k, set()) - {page["id"]} for k in company_keys(page))
+
+
+def not_on_whatsapp(page):
+    """The WhatsApp run found no WhatsApp on this number: Dead without a single message sent (Touches 0)."""
+    return (notion.read(page, "Channel") == "WhatsApp" and notion.read(page, "Status") == "Dead"
+            and not _touches(page) and bool(_address(page)))
+
+
+def move_to_email(page):
+    line = messages.from_whatsapp(notion.read(page, "Message"))
+    if not line:
+        return False
+    f = {**_fields(page), "observation": line}
+    subject, body = messages.first_email(f, notion.read(page, "Niche"))
+    props = {"Channel": notion.select("Email"), "Status": notion.select("Queued"), "Touches": {"number": 0},
+             "Subject": notion.text(subject), "Message": notion.text(body), "Last touch": {"date": None},
+             "Fit notes": notion.text("Number not on WhatsApp, moved to email. " + (notion.read(page, "Fit notes") or ""))}
+    notion.update_page(page["id"], props)
+    return True
+
+
+def move_to_whatsapp(page, number):
+    f = {**_fields(page), "observation": messages.observation_of(notion.read(page, "Message"))}
+    notion.update_page(page["id"], {
+        "Channel": notion.select("WhatsApp"), "WhatsApp": {"phone_number": "+" + number},
+        "Message": notion.text(messages.whatsapp(f)),
+        "Fit notes": notion.text("WhatsApp number found before emailing. " + (notion.read(page, "Fit notes") or ""))})
+
+
+def bounce_share(leads, today):
+    """(first emails sent in the last 7 days, share of them that bounced)."""
+    since = (today - dt.timedelta(days=7)).isoformat()
+    recent = [p for p in leads if notion.read(p, "Channel") == "Email" and not _is_test(p)
+              and (notion.read(p, "Date contacted") or "")[:10] >= since]
+    bounced = sum(notion.read(p, "Status") == "Bounced" for p in recent)
+    return len(recent), (bounced / len(recent) if recent else 0)
+
+
+def plan(region, today, leads):
+    """(follow-ups due, email leads waiting) for one region. Best fit first; US before Canada."""
+    mine = [p for p in leads if _in_region(p, region) and notion.read(p, "Channel") == "Email" and not _is_test(p)]
+    followups = [(p, _touches(p) + 1) for p in mine if notion.read(p, "Status") == "Contacted"
+                 and _touches(p) in (1, 2) and _due(p, _touches(p) + 1, today)]
+    followups.sort(key=lambda x: notion.read(x[0], "Last touch"))
+    queued = [p for p in mine if notion.read(p, "Status") == "Queued"]
+    first = config.SEARCH_COUNTRIES[region]
+    queued.sort(key=lambda p: (notion.read(p, "Country") not in first, -(notion.read(p, "Fit score") or 0),
+                               notion.read(p, "Date found") or ""))
+    return followups, queued
 
 
 def _address(page):
-    raw = page["properties"]["Email"]["email"] or ""
-    clean = scrape.clean_emails([raw])
+    clean = scrape.clean_emails([notion.read(page, "Email") or ""])
     return clean[0] if clean else ""
 
 
+PAUSED = "EMAILS PAUSED"       # the 9 PM report looks for this in the run's notes
+
+
 def run(region, max_new=None):
-    if config.WHATSAPP_ONLY:
-        # 4 Dec 2026 (Azeem): no cold email and no email follow-ups at all. WhatsApp leads wait in Notion
-        # (Channel WhatsApp, Status Queued) for the bulk-sender batch; nothing is sent from here.
-        print(f"{region}: WhatsApp-only mode (config.WHATSAPP_ONLY), no emails are sent. Nothing to do.")
+    now = dt.datetime.now(ZoneInfo(config.REGION_TZ[region]))
+    today, cap = now.date(), config.email_cap(now.date())
+    if not cap:
+        print(f"{region}: no emails today (email is off, or it is a weekend or holiday)")
         return
-    today = config.region_today(region)
-    goal = daily_goal(region)
-    followups, whatsapp, queued, sent_before, owed = plan(region, today, max_new, goal)
-    if not followups and owed == 0:
-        print(f"{region}: {sent_before} new emails already sent today and no follow-ups due. Nothing to do.")
+    if not config.EMAIL_HOURS[0] <= now.hour < config.EMAIL_HOURS[1]:
+        print(f"{region}: {now:%H:%M} there, outside business hours. A later start will do it.")
         return
-    extra = goal - config.REGION_DAILY_NEW[region]
-    # WhatsApp first: these just get counted for today and wait for the Sunday bulk send (no follow-ups)
-    for page in whatsapp:
-        notion.update_page(page["id"], {"Outreach day": notion.date(today)})
-    wa_saved = len(whatsapp)
-    email_owed = owed - wa_saved
-    cap = config.warmup_cap(today)
-    capped = ""
-    if cap is not None:
-        # warm-up: first emails + follow-ups together stay under today's cap (counting earlier runs today)
-        left = max(0, cap - emails_sent_today(region, today))
-        fu_room = min(len(followups), int(left * config.WARMUP_FOLLOWUP_SHARE))
-        if len(followups) > fu_room or email_owed > left - fu_room:
-            capped = f"Warm-up cap {cap} emails/region/day (started {config.WARMUP_START or 'env'})"
-        followups = followups[:fu_room]
-        email_owed = min(email_owed, left - fu_room)
-    to_email = min(email_owed, len(queued))
-    notify.fyi(f"🚀 {region.upper()} outreach started",
-                f"{wa_saved} WhatsApp leads saved for Sunday, now sending {to_email} emails "
-                f"and {len(followups)} follow-ups ({sent_before}/{goal} were already done today). "
-                f"About {(to_email + len(followups)) * 3 // 2} min.", tags="rocket")
+    leads = notion.query(config.LEADS_DB)
+    room = allowance(region, cap, sent_today(leads, today))
+    if not room:
+        print(f"{region}: today's emails are already sent")
+        return
+    recent, share = bounce_share(leads, today)
+    if recent >= config.BOUNCE_MIN_SENT and share > config.MAX_BOUNCE_SHARE:
+        notion.log_run(f"Send {region} {today}", "Directories send", room, 0, "Failed",
+                       f"{PAUSED}: too many bounced ({share:.0%} of {recent} in 7 days). Check the queued addresses.")
+        print(f"{region}: paused, too many bounces")
+        return
 
-    sent_new, sent_fu, skipped, errors = 0, 0, 0, []
-    paused = ""
-    mailer = Mailer()
-    sent_box = SentFolder()
+    moved_in = 0
+    for page in leads:
+        if _in_region(page, region) and not_on_whatsapp(page) and move_to_email(page):
+            moved_in += 1                              # goes out from the next run on, as a normal queued lead
+    followups, queued = plan(region, today, leads)
+    taken = off_limits(leads)
+    followups = followups[:int(room * config.FOLLOWUP_SHARE)]
+    to_email = room - len(followups) if max_new is None else min(max_new, room - len(followups))
+
+    sent_new = sent_fu = skipped = moved_out = 0
+    errors, paused, login_refused = [], "", False
+    mailer, sent_box = Mailer(), SentFolder()
+
+    def failed(e):
+        nonlocal paused, login_refused
+        errors.append(config.redact(e)[:100])
+        if is_limit(e):
+            paused, login_refused = config.redact(e)[:200], isinstance(e, smtplib.SMTPAuthenticationError)
+
+    def pause():
+        time.sleep(random.randint(*config.SEND_DELAY_SEC))
+
     try:
-        def limit_hit(err):
-            return config.redact(err)[:200] if is_limit(err) else ""
-
         for page, touch in followups:
             to = _address(page)
-            if not to:
+            if not to or paused:
                 continue
             first_id = sent_box.first_message_id(to, notion.read(page, "Subject"))
             subject = notion.read(page, "Subject")
             subject = ("Re: " + subject) if first_id else subject   # no fake "Re:" without a real thread
+            # Notion first, then the email: if Notion fails afterwards nobody can get the same email twice
+            notion.update_page(page["id"], {"Touches": {"number": touch}, "Last touch": notion.date(today)})
             try:
                 mailer.send(to, subject, messages.followup_email(_fields(page), touch), first_id)
-                notion.update_page(page["id"], {"Touches": {"number": touch}, "Last touch": notion.date(today)})
-                sent_fu += 1
             except Exception as e:  # keep going, one bad address shouldn't stop the run
-                errors.append(f"{to}: {config.redact(e)[:100]}")
-                paused = limit_hit(e)
-                if paused:
-                    break
-            time.sleep(random.randint(*config.SEND_DELAY_SEC))
+                failed(e)
+                notion.update_page(page["id"], {"Touches": {"number": touch - 1}, "Last touch": notion.date(
+                    dt.date.fromisoformat(notion.read(page, "Last touch")[:10]))})
+                continue
+            sent_fu += 1
+            pause()
 
-        for page in ([] if paused else queued):
-            if sent_new >= email_owed:
+        for page in queued:
+            if paused or sent_new >= to_email or day_full(today, cap):
                 break
             to = _address(page)
+            if is_taken(page, taken):
+                notion.update_page(page["id"], {"Status": notion.select("Dead"), "Reply": notion.text(
+                    "Not emailed: we already reached this company another way")})
+                skipped += 1
+                continue
             if not to or not has_mail_server(to):
                 why = "Not a usable email address" if not to else "Email domain has no mail server"
-                notion.update_page(page["id"], {"Status": notion.select("Bounced"), "Reply": notion.text(why)})
+                notion.update_page(page["id"], {"Status": notion.select("Dead"), "Reply": notion.text(why)})
                 skipped += 1
+                continue
+            numbers = scrape.deep_whatsapp(notion.read(page, "Website") or "", notion.read(page, "Country"))
+            if numbers:
+                move_to_whatsapp(page, numbers[0])
+                moved_out += 1
                 continue
             subject, body = messages.refresh_first(
                 notion.read(page, "Subject"), notion.read(page, "Message"), notion.read(page, "Business"),
                 notion.read(page, "First name"), notion.read(page, "Niche"), notion.read(page, "City"))
+            notion.update_page(page["id"], {
+                "Email": {"email": to}, "Subject": notion.text(subject), "Message": notion.text(body),
+                "Status": notion.select("Contacted"), "Touches": {"number": 1},
+                "Date contacted": notion.date(today), "Last touch": notion.date(today),
+                "Outreach day": notion.date(today)})
             try:
                 mailer.send(to, subject, body)
-                notion.update_page(page["id"], {
-                    "Email": {"email": to},
-                    "Subject": notion.text(subject),
-                    "Message": notion.text(body),
-                    "Status": notion.select("Contacted"),
-                    "Touches": {"number": 1},
-                    "Date contacted": notion.date(today),
-                    "Last touch": notion.date(today),
-                    "Outreach day": notion.date(today),
-                })
-                sent_new += 1
-                print(f"sent {sent_new}/{email_owed}")   # the logs are public: never print an address
             except smtplib.SMTPRecipientsRefused:
                 notion.update_page(page["id"], {"Status": notion.select("Bounced")})
                 skipped += 1
+                continue
             except Exception as e:
-                errors.append(f"{to}: {config.redact(e)[:100]}")
-                paused = limit_hit(e)
-                if paused:
-                    break
-            time.sleep(random.randint(*config.SEND_DELAY_SEC))
+                failed(e)
+                notion.update_page(page["id"], {
+                    "Status": notion.select("Queued"), "Touches": {"number": 0}, "Date contacted": {"date": None},
+                    "Last touch": {"date": None}, "Outreach day": {"date": None}})
+                continue
+            for k in company_keys(page):
+                taken.setdefault(k, set()).add(page["id"])
+            sent_new += 1
+            print(f"sent {sent_new}/{to_email}")
+            pause()
     finally:
         mailer.close()
         sent_box.close()
 
-    wa_waiting = len(notion.query(config.LEADS_DB, {"and": [
-        _countries_filter(config.REGIONS[region]),
-        {"property": "Channel", "select": {"equals": "WhatsApp"}},
-        {"property": "Status", "select": {"equals": "Queued"}}]}))
-    total_new = sent_before + wa_saved + sent_new
-    short = total_new < goal and max_new is None and not capped
+    sent = sent_new + sent_fu
+    short = max_new is None and not paused and sent_new < to_email
     result = "Failed" if paused else ("Partial" if short or errors else "Done")
-    notes = (f"{region.upper()}: {total_new}/{goal} contacted today. This run: {wa_saved} WhatsApp saved, "
-             f"{sent_new} first emails, {sent_fu} follow-ups. {wa_waiting} WhatsApp leads waiting for Sunday. "
-             f"Bad addresses skipped: {skipped}. Errors: {len(errors)}. Reconnects: {mailer.reconnects}")
-    if extra:
-        notes += f". Goal includes {extra} extra covering UAE's shortfall"
-    if capped:
-        notes += f". {capped}: held back to protect inbox placement, not a failure"
-    if short and not paused:
-        notes += f". SHORT: ran out of queued {region.upper()} leads."
+    notes = (f"{region.upper()}: {sent_new} first emails, {sent_fu} follow-ups (up to {room} allowed, {cap} a day for "
+             f"all regions). Moved to WhatsApp, number found: {moved_out}. Moved from WhatsApp, number not on it: "
+             f"{moved_in}. Skipped: {skipped}. Errors: {len(errors)}. Reconnects: {mailer.reconnects}.")
+    if short:
+        notes += f" Ran out of {region.upper()} email leads."
     if errors:
         notes += " | " + "; ".join(errors[:3])
     if paused:
-        notes = f"GMAIL PAUSED SENDING, stopped to protect the account: {paused}. " + notes
-    notion.log_run(f"Send {region} {today}", "Directories send", goal, total_new, result, notes)
-    if paused:
-        notify.action("Gmail stopped sending, run paused", notes, tags="no_entry")
-    else:
-        flag = "⚠️ " if short else "✉️ "
-        notify.fyi(f"{flag}{region.upper()} done {total_new}/{goal}: {sent_new} emails + {wa_saved} WhatsApp",
-                   notes, tags="email")
+        notes = f"{PAUSED}: Gmail refused to send: {paused}. " + notes
+    notion.log_run(f"Send {region} {today}", "Directories send", room, sent, result, notes)
+    print(f"{region}: {sent_new} first emails, {sent_fu} follow-ups, {len(errors)} errors")
+    if login_refused:
+        notify.alert("Needs you", "Gmail blocked our emails", "Google refused the password of the outreach Gmail, so "
+                     "no emails go out.\nAnswer in the project chat and I'll tell you what to click.")
 
 
 def main():
@@ -409,12 +458,7 @@ def main():
     ap.add_argument("--region", required=True, choices=list(config.REGIONS))
     ap.add_argument("--max", type=int, default=None, help="test: at most this many new emails this run")
     args = ap.parse_args()
-    try:
-        run(args.region, args.max)
-    except Exception as e:
-        traceback.print_exc()
-        notify.fyi(f"⚠️ {args.region.upper()} email run crashed (Claude will check)", "Nothing for you to do. " + config.redact(e)[:250], tags="warning")
-        raise
+    run(args.region, args.max)
 
 
 if __name__ == "__main__":

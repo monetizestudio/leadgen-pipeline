@@ -10,7 +10,7 @@ The full reply playbook (which reply gets which answer) lives in pipeline/playbo
 - Sensitive / unclear      -> Gmail draft + loud ping, nothing sent
 - Bounce -> Bounced. Out of office -> ignored, follow-ups continue.
 - Calendly "New Event" email for a lead -> Status Meeting + loud ping (closed lead: Azeem takes the Zoom).
-- Every email that carries the booking link -> "📅 CHECK: did X book?" ping; Azeem confirms -> Claude sets Meeting.
+- Azeem gets one "Interested lead" alert per interested reply, saying what was answered and if he must do something.
 Follow-up replies are handled too (whole conversation as context), up to playbook.MAX_AUTO_REPLIES per lead.
 Interested leads that don't book get 2 nudges (day 3, day 7). Later leads get one check-in at day 30.
 Outbox: text in a lead's Notion "Send next" field is sent in the same thread on the next run, then cleared.
@@ -18,6 +18,7 @@ Every message in and out is logged in the lead's "Conversation" field (newest fi
 
 Reads the inbox read-only (BODY.PEEK): never marks anything read.
 """
+import argparse
 import datetime as dt
 import email
 import imaplib
@@ -32,6 +33,7 @@ from email.utils import parseaddr
 import requests
 
 from email.utils import parsedate_to_datetime
+from zoneinfo import ZoneInfo
 
 from . import audit, links, ai, config, notion, notify, playbook, scrape
 
@@ -83,9 +85,8 @@ def booking_link_ok():
     if "ok" not in _link_state:
         _link_state["ok"] = bool(BOOKING_LINK) and links.works(BOOKING_LINK, tries=3)
         if BOOKING_LINK and not _link_state["ok"]:
-            notify.action("Booking link is broken", f"{BOOKING_LINK} does not open (checked 3 times). No email with "
-                          "the link is sent until it works. Fix the Calendly event or the BOOKING_LINK secret.",
-                          tags="warning")
+            notify.alert("Needs you", "Your booking page doesn't open", "Leads can't book a call until your Calendly page "
+                         "works again. Please check it in Calendly.")
     return _link_state["ok"]
 
 
@@ -259,6 +260,7 @@ def send_nudges():
     sent = 0
     for status in ("Interested", "Later"):
         due = notion.query(config.LEADS_DB, {"and": [
+            {"property": "Channel", "select": {"equals": "Email"}},
             {"property": "Status", "select": {"equals": status}},
             {"property": "Next follow-up", "date": {"on_or_before": today.isoformat()}}]})
         for page in due:
@@ -275,7 +277,7 @@ def send_nudges():
                               sender=config.SENDER_NAME.split()[0])
             body, issues = ready(body, {BOOKING_LINK})
             if issues:
-                print(f"[nudge] held {notion.read(page, 'Business')}: {'; '.join(issues)}")
+                print(f"[nudge] one held: {'; '.join(issues)}")
                 continue
             nxt = None
             if status == "Interested" and n < len(playbook.NUDGE_GAPS):
@@ -287,16 +289,16 @@ def send_nudges():
                                                 "Nudges": {"number": n + 1},
                                                 "Conversation": _log(page, f"WE ({label}): {body[:300]}")})
                 sent += 1
-                notify.check_booking(notion.read(page, "Business"), f"{label.capitalize()} sent with the booking link.")
             except Exception as e:
-                print(f"[nudge] {to}: {config.redact(e)[:120]}")
+                print(f"[nudge] one failed: {type(e).__name__}")
     return sent
 
 
 # ---------- outbox: hand-written emails from Notion "Send next" ----------
 def send_outbox(latest):
     """Send each lead's "Send next" text in the same thread as their latest message, then clear it."""
-    pages = notion.query(config.LEADS_DB, {"property": "Send next", "rich_text": {"is_not_empty": True}})
+    pages = notion.query(config.LEADS_DB, {"and": [{"property": "Channel", "select": {"equals": "Email"}},
+                                                   {"property": "Send next", "rich_text": {"is_not_empty": True}}]})
     sent = []
     for page in pages:
         status = notion.read(page, "Status")
@@ -306,8 +308,7 @@ def send_outbox(latest):
             continue
         body, issues = ready(body.replace("{link}", BOOKING_LINK))
         if issues:                         # never send a hand-written email with a broken link
-            notify.action(f"Not sent: {notion.read(page, 'Business')}", "Hand-written email in Send next was held: "
-                          + "; ".join(issues), tags="warning")
+            notion.update_page(page["id"], {"Conversation": _log(page, "NOT SENT, Send next: " + "; ".join(issues))})
             continue
         msg = latest.get(to.lower())
         reply_to = parseaddr(msg.get("From", ""))[1].lower() if msg else to
@@ -328,8 +329,6 @@ def send_outbox(latest):
             props["Next follow-up"] = notion.date(dt.date.today() + dt.timedelta(days=3))
         notion.update_page(page["id"], props)
         sent.append(notion.read(page, "Business"))
-        if BOOKING_LINK and BOOKING_LINK in body:
-            notify.check_booking(notion.read(page, "Business"), "Claude's hand-written email with the booking link was sent.")
     return sent
 
 
@@ -359,16 +358,11 @@ def handle_reply(box, page, msg, sender, body, counts):
         counts["unsub"] += 1
         return True
 
-    if config.WHATSAPP_ONLY:
-        # 4 Dec 2026 (Azeem): "As soon as anyone replies, I handle that." Claude only does outreach and
-        # follow-ups. Any real reply is handed over: Status Replied, no more follow-ups, loud ping. No auto-answer.
-        notion.update_page(page["id"], {**base, "Status": notion.select("Replied"), "Last touch": notion.date(),
-                                        "Next follow-up": {"date": None}})
+    base["Date replied"] = notion.date(dt.datetime.now(HOME_TZ).date())
+    if (dt.date.today() - _msg_date(msg)).days > FRESH_DAYS:
+        # found by a catch-up run (--days): a stock answer weeks later reads badly, Claude writes this one by hand
+        notion.update_page(page["id"], {**base, "Status": notion.select("Replied")})
         counts["held"].append(name)
-        if len(body.strip()) >= 3:
-            notify.action(f"{name} replied by email, over to you",
-                          f"{summary}\nReply to {sender} from the outreach Gmail. Claude won't answer or follow up.",
-                          tags="speech_balloon")
         return True
 
     draft = (res.get("draft") or "").strip()
@@ -383,14 +377,14 @@ def handle_reply(box, page, msg, sender, body, counts):
                 draft, attachment = email_body, (fname, pdf)
             except Exception as e:
                 audit_note = f"PDF audit failed ({config.redact(e)[:80]}), sent the audit in the email instead"
-                print(f"[replies] {name}: {audit_note}")
+                print("[replies] PDF audit failed, sent it in the email instead")
         else:
             draft, audit_note = audit.call_offer(page)
     issues = []
     if draft:
         draft, issues = ready(draft, {BOOKING_LINK})   # AI drafts may only carry the booking link
         if issues:
-            print(f"[replies] {name}: held, {'; '.join(issues)}")
+            print(f"[replies] one held: {'; '.join(issues)}")
     subject = msg.get("Subject", notion.read(page, "Subject") or "")
     auto_n = _num(page, "Auto replies")
     safe = (step["send"] and BOOKING_LINK and draft and BOOKING_LINK in draft and not issues
@@ -406,12 +400,9 @@ def handle_reply(box, page, msg, sender, body, counts):
                      "Conversation": _log(page, f"WE ({intent}): {draft[:400]}")}
             notion.update_page(page["id"], props)
             counts["auto"].append(f"{name} ({intent})")
-            if step["ping"]:
-                notify.action(f"{name}: {intent.replace('_', ' ')}", f"{summary}\nAnswered with the booking link. "
-                              f"If they booked on Calendly, tell Claude \"{name} booked\".", tags="fire")
-            else:
-                notify.check_booking(name, f"They replied ({intent.replace('_', ' ')}): {summary}\n"
-                                     "Answered with the booking link.")
+            if intent != "not_now":
+                notify.alert("Interested lead", f"{name} sounds interested",
+                             f"{_where(page)}\n{summary}\n{playbook.TELL_AZEEM.get(intent, playbook.TOLD_THEM)}")
             return True
         except Exception as e:
             print(f"[replies] auto-send failed: {config.redact(e)[:120]}")
@@ -420,31 +411,34 @@ def handle_reply(box, page, msg, sender, body, counts):
     try:
         if draft:
             save_draft(box, sender, subject, draft, msg.get("Message-ID"), attachment)
-        note = "Draft is in the outreach Gmail > Drafts." if draft else "Reply from the outreach Gmail."
-    except Exception:
-        note = "Reply from the outreach Gmail."
-    if issues:
-        note = f"Held because {'; '.join(issues)}. " + note
+    except Exception as e:
+        print(f"[replies] draft not saved: {type(e).__name__}")
     counts["held"].append(name)
     if len(body.strip()) >= 3:             # blank reply: logged in Notion, no ping
-        notify.action(f"{name} replied ({intent})", f"{summary}\n{note} Claude will also pick it up.",
-                      tags="speech_balloon")
+        notify.alert("Needs you", f"{name} replied to our email",
+                     f"{summary}\nI didn't answer this one. Tell me in the project chat what to say.")
     return True
 
 
+FRESH_DAYS = 3
+HOME_TZ = ZoneInfo("Asia/Karachi")
 ACTIVE = ("Contacted", "Replied", "Interested", "Later")
 
 
-def run():
-    # WhatsApp-only (4 Dec 2026): no nudges/check-ins and no outbox sends; replies are only handed to Azeem
-    nudged = 0 if config.WHATSAPP_ONLY else send_nudges()
+def _where(page):
+    return ", ".join(x for x in (notion.read(page, "Niche"), notion.read(page, "City")) if x)
+
+
+def run(days=FRESH_DAYS):
+    nudged = send_nudges() if config.EMAIL_ON else 0
     pages = []
     for status in ACTIVE:
-        pages += notion.query(config.LEADS_DB, {"property": "Status", "select": {"equals": status}})
+        pages += notion.query(config.LEADS_DB, {"and": [{"property": "Channel", "select": {"equals": "Email"}},
+                                                        {"property": "Status", "select": {"equals": status}}]})
     leads = {p["properties"]["Email"]["email"].lower(): p for p in pages if p["properties"]["Email"]["email"]}
     if not leads:
         return
-    since = (dt.date.today() - dt.timedelta(days=3)).strftime("%d-%b-%Y")
+    since = (dt.date.today() - dt.timedelta(days=days)).strftime("%d-%b-%Y")
     box = imaplib.IMAP4_SSL("imap.gmail.com")
     box.login(config.GMAIL_ADDRESS, config.GMAIL_APP_PASSWORD)
     box.select("INBOX", readonly=True)
@@ -468,8 +462,8 @@ def run():
                                                 "Conversation": _log(page, "BOOKED a Zoom via Calendly")})
                 page["properties"]["Status"] = {"type": "select", "select": {"name": "Meeting"}}
                 meetings.append(name)
-                notify.action(f"Zoom booked with {name}", f"{invitee} booked a call. Check your calendar and prepare.",
-                              tags="calendar")
+                notify.alert("Meeting booked", f"Meeting booked with {name}",
+                             f"They booked a call on Calendly. The time is in your calendar.\n{_where(page)}")
             continue
 
         if "mailer-daemon" in sender or "postmaster" in sender:
@@ -486,7 +480,7 @@ def run():
             continue                       # not a lead, or out of office: follow-ups continue
         latest[key] = (msg, sender, body)
 
-    outbox = [] if config.WHATSAPP_ONLY else send_outbox({k: v[0] for k, v in latest.items()})
+    outbox = send_outbox({k: v[0] for k, v in latest.items()}) if config.EMAIL_ON else []
     for key, (msg, sender, body) in latest.items():
         page = leads[key]
         if notion.read(page, "Status") not in ACTIVE or notion.read(page, "Business") in outbox:
@@ -509,4 +503,6 @@ def run():
 
 
 if __name__ == "__main__":
-    run()
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--days", type=int, default=FRESH_DAYS, help="read the last N days of the inbox (catch-up)")
+    run(ap.parse_args().days)

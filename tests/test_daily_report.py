@@ -14,14 +14,14 @@ def page(phone="", **props):
             p[k] = {"type": "number", "number": v}
         elif k.startswith("Date") or k == "Last touch":
             p[k] = {"type": "date", "date": {"start": v}}
-        elif k == "Notes":
+        elif k in ("Notes", "Run"):
             p[k] = {"type": "rich_text", "rich_text": [{"plain_text": v}]}
         else:
             p[k] = {"type": "select", "select": {"name": v}}
     return {"properties": p}
 
 
-def fake_notion(monkeypatch, touched=(), replied=(), found=(), runs=(), due=()):
+def fake_notion(monkeypatch, touched=(), replied=(), found=(), runs=(), due=(), emails=()):
     def query(db, f=None):
         s = str(f)
         if db == config.RUNS_DB:
@@ -30,7 +30,9 @@ def fake_notion(monkeypatch, touched=(), replied=(), found=(), runs=(), due=()):
             return list(found)
         if "Next follow-up" in s:
             return list(due)
-        return list(replied) if "Date replied" in s else list(touched)
+        if "Date replied" in s:
+            return list(emails) if "'Email'" in s else list(replied)
+        return list(touched)
     monkeypatch.setattr(dr.notion, "query", query)
 
 
@@ -50,11 +52,14 @@ def test_report_text(monkeypatch):
                  page("+971501234569", Status="Dead", Touches=4, Date_contacted=before, Last_touch=d)],
         replied=[page()], found=[page("+447700900123"), page("+447700900124", Source="Excel")],
         runs=[page(Channel="LinkedIn", Result="Done", Notes="Invites 15, new accepts 2, withdrawn 3, WhatsApp numbers 0. Pending invites 63 -> 25. Invites by country: US 6"),
+              page(Channel="Directories send", Run="Send uk 2026-12-29", Done=7, Notes="UK"),
+              page(Channel="Directories send", Run="Reply check 2026-12-29 10:00", Done=2, Notes="x"),
+              page(Channel="Directories send", Run="Send na 2026-12-28", Done=5, Notes="NA"),
               page(Channel="WhatsApp", Result="Done", Notes="Sent 3. Waiting for Azeem: Ali, Shoe Co; Sana.")],
-        due=[page()] * 14)
+        emails=[page()], due=[page()] * 14)
     assert dr.build(DAY, private=True) == (
         "WhatsApp sent: 3 (Pakistan 2, UAE 1)\nFailed: 1 (UAE 1)\nReplies: 1\nNew leads found: 1 (UK 1)\n"
-        "LinkedIn: 15 invites, 2 accepted\nWaiting for your reply: 2 (Ali, Shoe Co, Sana)\n\n"
+        "Emails sent: 12, 1 reply\nLinkedIn: 15 invites, 2 accepted\nWaiting for your reply: 2 (Ali, Shoe Co, Sana)\n\n"
         "Tomorrow: up to 20 new people, 10 follow-ups")
     assert "Sana" not in dr.build(DAY) and "Waiting for your reply: 2" in dr.build(DAY)
 
@@ -64,7 +69,7 @@ def test_quiet_day(monkeypatch):
                                    page(Channel="Directories find", Result="Failed", Notes="0/16")])
     assert dr.build(dt.date(2026, 12, 25)) == (
         "WhatsApp sent: 0\nReplies: 0\nNew leads found: 0 (the search failed)\n"
-        "LinkedIn: didn't run, laptop was off\n\nTomorrow: no WhatsApp")
+        "Emails sent: 0\nLinkedIn: didn't run, laptop was off\n\nTomorrow: no WhatsApp")
 
 
 def test_search_that_ran_out_of_businesses_is_not_called_a_failure():

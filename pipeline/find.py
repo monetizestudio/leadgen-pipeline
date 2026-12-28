@@ -1,7 +1,10 @@
-"""Nightly run: keep every region stocked with qualified email leads so 25 a day can go out per region.
+"""Nightly run: keep every region (Australia, UAE, UK, US) stocked with qualified leads.
 
-For each region (Australia, UAE, UK, US) it tops the email queue up to QUEUE_DAYS x 25 leads, checking
-as many businesses as it takes. Regions take turns city by city, so one big city can't eat the night.
+WhatsApp comes first: each region's WhatsApp queue is topped up to WA_QUEUE_PER_REGION, checking as many
+businesses as it takes. A business with only an email is put aside. When WhatsApp is done, the email part tops up
+each region's email queue (EMAIL_QUEUE_PER_REGION) with the ones put aside, tonight's and earlier nights', and
+every one of them gets a thorough WhatsApp search first (scrape.deep_whatsapp).
+Regions take turns city by city, so one big city can't eat the night.
 
 Usage:  python -m pipeline.find            (full run)
         python -m pipeline.find --limit 5  (quick test: stop after 5 qualified leads in total)
@@ -12,7 +15,7 @@ import datetime as dt
 import time
 import traceback
 
-from . import ai, config, directory, messages, notion, scrape, send
+from . import ai, config, directory, messages, notion, scrape
 
 
 def region_cities(region, day=None):
@@ -50,7 +53,7 @@ def tonight_cities():
 
 
 def queued_ready(region, channel=None):
-    """Leads waiting to be counted toward a region's daily 25 (email or WhatsApp, or just one channel)."""
+    """Leads of this region still waiting for their first message (on one channel)."""
     f = [{"or": [{"property": "Country", "select": {"equals": c}} for c in config.REGIONS[region]]},
          {"property": "Status", "select": {"equals": "Queued"}},
          {"property": "Outreach day", "date": {"is_empty": True}}]
@@ -59,39 +62,31 @@ def queued_ready(region, channel=None):
     return len(notion.query(config.LEADS_DB, {"and": f}))
 
 
-def region_need(region, per_day, ready_wa, ready_email, email_room_per_day):
-    """(leads to find tonight, room for new email leads or None = no limit).
-
-    Without a warm-up every queued lead counts. During the warm-up (1 Dec 2026 fix) a region can only send
-    ~3 first emails a day, so queued email leads count only up to QUEUE_DAYS x that, and new email leads only
-    fill the room left. Before this, 50 queued email leads that could not be sent made the finder think UK and
-    Australia were fully stocked, it stopped looking, and their daily contacts fell from ~30 to 3-12.
-    Regions where mobiles don't count as WhatsApp (US/Canada) can only be stocked with email leads."""
-    target = per_day * config.QUEUE_DAYS
-    if email_room_per_day is None:
-        return max(0, target - ready_wa - ready_email), None
-    email_target = email_room_per_day * config.QUEUE_DAYS
-    email_room = max(0, email_target - ready_email)
-    if not any(c in config.MOBILE_AS_WHATSAPP for c in config.REGIONS[region]):
-        return email_room, email_room
-    return max(0, target - ready_wa - min(ready_email, email_target)), email_room
+EMAIL_ONLY = "Email only"      # start of the audit reason for a business that had an email but no WhatsApp
 
 
 def checked_before():
-    """Websites of every business already checked on an earlier night (except AI errors, which retry)."""
+    """(websites checked on an earlier night, businesses that only had an email).
+
+    AI errors are left out, so they are tried again. The second list is the stock for the email part of the night:
+    from 4 to 28 December every business without a WhatsApp number was only logged and skipped."""
     try:
         rows = notion.query(config.CHECKED_DB)
     except Exception as e:  # never let this stop the night: worst case we re-check some businesses
         print(f"[find] could not read Checked Businesses: {config.redact(e)[:120]}")
-        return set()
-    out = set()
+        return set(), []
+    seen, email_only = set(), {}
     for p in rows:
-        props = p.get("properties", {})
-        res = ((props.get("Result") or {}).get("select") or {}).get("name")
-        url = (props.get("Website") or {}).get("url")
-        if url and res != "AI error":
-            out.add(url)
-    return out
+        url, res = notion.read(p, "Website"), notion.read(p, "Result")
+        if not url or res == "AI error":
+            continue
+        if (notion.read(p, "Reason") or "").startswith(EMAIL_ONLY):
+            email_only.setdefault(url, {
+                "name": notion.read(p, "Business"), "website": url, "niche": notion.read(p, "Niche"), "osm_email": "",
+                "osm_whatsapp": [], "country": notion.read(p, "Country"), "city": notion.read(p, "City")})
+        else:
+            seen.add(url)
+    return seen | set(email_only), [b for url, b in email_only.items() if url not in seen]
 
 
 def mobile_first(businesses, country):
@@ -134,9 +129,10 @@ def build_props(lead, res, contacts):
 class Region:
     """Search state for one region during the night."""
 
-    def __init__(self, name, need, email_room=None):
-        self.name, self.need = name, need
-        self.email_room = email_room   # None = every email lead counts; else only this many (warm-up)
+    def __init__(self, name, need, email_need=0):
+        self.name, self.need = name, need     # WhatsApp leads to find
+        self.email_need = email_need          # email leads to find, once WhatsApp is done
+        self.aside = []                       # (country, city, business) with an email but no WhatsApp number
         self.cities = region_cities(name)
         self.passes = [config.SEARCH_RADIUS_M, config.WIDE_RADIUS_M]
         self.queue = []          # (country, city, business) still to check
@@ -148,12 +144,17 @@ class Region:
 
     @property
     def short(self):
-        email = self.c["email"] if self.email_room is None else min(self.c["email"], self.email_room)
-        return max(0, self.need - email - self.c["whatsapp"])
+        return max(0, self.need - self.c["whatsapp"])
+
+    @property
+    def email_short(self):
+        return max(0, self.email_need - self.c["email"])
 
     def refill(self, seen, out_of_time=lambda: False):
         """Load the next city's businesses. False when every city (both radii) is used up."""
         while not self.queue:
+            if not self.passes:
+                return False             # the WhatsApp part already went through every city
             if out_of_time():
                 return True              # the main loop sees the time limit and stops
             if not self.cities:
@@ -194,21 +195,21 @@ class Region:
     def summary(self):
         c = self.c
         rej = ", ".join(f"{k} {v}" for k, v in sorted(self.rejects.items(), key=lambda x: -x[1])) or "none"
-        s = (f"{self.name.upper()}: {c['email'] + c['whatsapp']}/{self.need} leads ({c['whatsapp']} WhatsApp, {c['email']} email). "
+        s = (f"{self.name.upper()}: {c['whatsapp']}/{self.need} WhatsApp leads, {c['email']}/{self.email_need} email leads. "
              f"{c['cities']} cities > {c['found']} businesses > {c['checked']} checked > "
              f"{c['had_contact']} had contact ({c.get('directory', 0)} from the directory, {c.get('web', 0)} from web search). Rejected: {rej}; no contact {c['no_contact']}, "
-             f"thin {c['thin']}, already in Leads {c['duplicate']}, email-only (no WhatsApp) {c.get('no_whatsapp', 0)}"
-             + (f", email-only skipped (warm-up queue full) {c.get('email_full', 0)}" if self.email_room is not None else "")
-             + ".")
+             f"thin {c['thin']}, already in Leads {c['duplicate']}, email-only {c.get('no_whatsapp', 0)}, "
+             f"WhatsApp found by the thorough search {c.get('deep', 0)}.")
         if self.errors:
             s += f" Cities failed: {len(self.errors)} (e.g. {self.errors[0]})"
         return s
 
 
-def check_one(reg, country, city, biz, seen):
-    """Check one business; adds it to Leads if it qualifies."""
+def check_one(reg, country, city, biz, seen, email_part=False):
+    """Check one business; adds it to Leads if it qualifies. email_part: the WhatsApp queues are done, so a
+    business without a WhatsApp number is searched thoroughly and becomes an email lead."""
     c = reg.c
-    if biz["website"] in seen:
+    if biz["website"] in seen and not email_part:
         return
     seen.add(biz["website"])
     lead = {**biz, "city": city, "country": country}
@@ -236,17 +237,19 @@ def check_one(reg, country, city, biz, seen):
         c["no_contact"] += 1
         notion.log_checked(lead, "No contact", "No email or WhatsApp on website or map listing")
         return
-    if config.WHATSAPP_ONLY and not has_w:
-        # 4 Dec 2026: WhatsApp only. An email-only business is logged (so it is never checked again) and
-        # skipped before the AI check, which saves the free Gemini quota for businesses we can message.
+    if email_part and has_e and (not has_w or country in config.UNVERIFIED_WHATSAPP):
+        # a US number is a guess, so in the email part it counts only if the site itself says it is WhatsApp
+        site["whatsapp"] = scrape.deep_whatsapp(lead["website"], country)
+        has_w = bool(site["whatsapp"])
+        c["deep"] = c.get("deep", 0) + has_w
+    if not has_w and not email_part:
+        # put aside before the AI check: the free Gemini quota goes to businesses we can message on WhatsApp
         c["no_whatsapp"] = c.get("no_whatsapp", 0) + 1
-        notion.log_checked(lead, "No contact", "Email only, no WhatsApp mobile (WhatsApp-only outreach since "
-                                               "4 Dec 2026)", has_e, False)
+        notion.log_checked(lead, "No contact", f"{EMAIL_ONLY}, no WhatsApp number yet. Waits for the email part",
+                           has_e, False)
+        reg.aside.append((country, city, biz))
         return
     c["had_contact"] += 1
-    if not has_w and reg.email_room is not None and c["email"] >= reg.email_room:
-        c["email_full"] = c.get("email_full", 0) + 1   # warm-up: email queue full, keep for a later night
-        return
     if len(site["text"]) < config.THIN_CHARS.get(country, 200):
         c["thin"] += 1
         notion.log_checked(lead, "Thin website", "Website had too little text to judge", has_e, has_w)
@@ -262,17 +265,7 @@ def check_one(reg, country, city, biz, seen):
     props, channel = build_props(lead, res, site)
     notion.create_lead(props)
     c["email" if channel == "Email" else "whatsapp"] += 1
-    print(f"[{reg.name} {c['email'] + c['whatsapp']}/{reg.need}] {lead['name']} ({city}) via {channel}")
-
-
-def found_since(region, night):
-    """WhatsApp leads this region got from tonight's search so far (Date found on or after the night's date)."""
-    if not night:
-        return 0
-    return len(notion.query(config.LEADS_DB, {"and": [
-        {"or": [{"property": "Country", "select": {"equals": c}} for c in config.REGIONS[region]]},
-        {"property": "Channel", "select": {"equals": "WhatsApp"}},
-        {"property": "Date found", "date": {"on_or_after": night}}]}))
+    print(f"[{reg.name}] lead via {channel}: {c['whatsapp']}/{reg.need} WhatsApp, {c['email']}/{reg.email_need} email")
 
 
 RAN_DRY = "No new businesses left to check"      # the 9 PM report looks for this in the run's notes
@@ -283,80 +276,87 @@ def run(limit=None, only=None, round_no=0, night=None):
     started = time.time()
     directory.ROUND = round_no      # continuation rounds read the next directory pages
     night = night or dt.date.today().isoformat()     # the date this night's search started
-    time_limit = config.WA_FIND_TIME_LIMIT_MIN if config.WHATSAPP_ONLY else config.FIND_TIME_LIMIT_MIN
-    max_checks = config.WA_MAX_CANDIDATES if config.WHATSAPP_ONLY else config.MAX_CANDIDATES
     regions = []
-    uae_gap = 0
-    if not config.WHATSAPP_ONLY:
-        try:  # today's UAE gap is the best guess for tomorrow's: stock the other regions to cover it
-            uae_gap = send.uae_shortfall()
-        except Exception as e:
-            print(f"UAE shortfall check failed: {config.redact(e)[:120]}")
-    for name, per_day in config.REGION_DAILY_NEW.items():
+    for name in config.REGIONS:
         ready_wa, ready_email = queued_ready(name, "WhatsApp"), queued_ready(name, "Email")
-        if config.WHATSAPP_ONLY:
-            # Azeem (4 Dec ~4 PM): 10 new WhatsApp leads per region on Mon/Wed/Fri. This runs the night before
-            # and only tops the unsent queue up to WA_QUEUE_PER_REGION per region (30 since 21 Dec), so nothing piles up.
-            # Continuation rounds see tonight's finds in the queue count, so they look only for the rest.
-            need, email_room = max(0, config.WA_QUEUE_PER_REGION - ready_wa), 0
-        else:
-            per_day += send.overflow_share(name, uae_gap)
-            room = config.first_email_room(config.region_today(name))
-            need, email_room = region_need(name, per_day, ready_wa, ready_email, room)
-        regions.append(Region(name, need if not only or name == only else 0, email_room))
-        print(f"{name}: {ready_wa} WhatsApp + {ready_email} email leads ready, need {need} more"
-              + (f" (warm-up: at most {email_room} of them email)" if email_room is not None else ""))
+        on = not only or name == only
+        need = max(0, config.WA_QUEUE_PER_REGION - ready_wa) if on else 0
+        email_need = max(0, config.EMAIL_QUEUE_PER_REGION - ready_email) if on and config.EMAIL_ON else 0
+        regions.append(Region(name, need, email_need))
+        print(f"{name}: {ready_wa} WhatsApp + {ready_email} email leads ready, need {need} WhatsApp + {email_need} email")
     if limit:  # test run: spread a small total across regions
-        active_n = len([r for r in regions if r.need]) or 1
+        active_n = len([r for r in regions if r.need or r.email_need]) or 1
         for r in regions:
-            r.need = min(r.need, max(1, limit // active_n)) if r.need else 0
+            r.need, r.email_need = (min(n, max(1, limit // active_n)) if n else 0 for n in (r.need, r.email_need))
     total_need = sum(r.need for r in regions)
     # 4 Dec 2026: businesses checked on an earlier night are skipped (they were re-checked and re-rejected
     # every night before: UAE re-read the same ~85 rejects nightly and found 1-2 leads). "AI error" rows retry.
-    seen = checked_before()
-    print(f"{len(seen)} businesses already checked on earlier nights are skipped")
+    seen, email_only = checked_before()
+    print(f"{len(seen)} businesses already checked on earlier nights are skipped, {len(email_only)} of them had only an email")
     checked = 0
 
-    def out_of_time():
-        return (time.time() - started) / 60 > time_limit or checked >= max_checks
+    def check(reg, item, email_part):
+        nonlocal checked
+        country, city, biz = item
+        before = reg.c["checked"]
+        try:
+            check_one(reg, country, city, biz, seen, email_part)
+        except Exception as e:
+            if "Gemini failed" in str(e):
+                raise                          # AI is down: stop and alert
+            reg.errors.append(f"{biz['name']}: {config.redact(e)[:100]}")
+            print(f"[find] skipped one business: {type(e).__name__}")
+        checked += reg.c["checked"] - before
 
-    active = [r for r in regions if r.need > 0]
-    while active and not out_of_time():
-        active.sort(key=lambda r: -r.short)        # region furthest from its target goes first
-        reg = active[0]
-        if not reg.refill(seen, out_of_time):
-            active.remove(reg)                     # this region has nothing left to search
-            continue
-        for _ in range(config.CITY_CHUNK):
-            if not reg.queue or reg.short == 0 or out_of_time():
-                break
-            country, city, biz = reg.queue.pop(0)
-            before = reg.c["checked"]
-            try:
-                check_one(reg, country, city, biz, seen)
-            except Exception as e:
-                if "Gemini failed" in str(e):
-                    raise                          # AI is down: stop and alert
-                reg.errors.append(f"{biz['name']}: {config.redact(e)[:100]}")
-                print(f"[find] skipped {biz['name']}: {config.redact(e)[:150]}")
-            checked += reg.c["checked"] - before
-        if reg.short == 0:
-            active.remove(reg)
+    def search(short, email_part, out_of_time):
+        """Search city by city until no region is short any more, or every city or the time is used up."""
+        active = [r for r in regions if short(r)]
+        while active and not out_of_time():
+            active.sort(key=lambda r: -short(r))       # region furthest from its target goes first
+            reg = active[0]
+            if not reg.refill(seen, out_of_time):
+                active.remove(reg)                     # this region has nothing left to search
+                continue
+            for _ in range(config.CITY_CHUNK):
+                if not reg.queue or not short(reg) or out_of_time():
+                    break
+                check(reg, reg.queue.pop(0), email_part)
+            if not short(reg):
+                active.remove(reg)
+
+    def out_of_time():
+        return (time.time() - started) / 60 > config.WA_FIND_TIME_LIMIT_MIN or checked >= config.WA_MAX_CANDIDATES
+
+    search(lambda r: r.short, False, out_of_time)
+    if not out_of_time():
+        email_started = time.time()
+
+        def email_time_up():
+            return out_of_time() or (time.time() - email_started) / 60 > config.EMAIL_FIND_LIMIT_MIN
+        try:
+            for reg in sorted(regions, key=lambda r: -r.email_short):
+                waiting = reg.aside + [(b.pop("country"), b.pop("city") or "", b) for b in email_only
+                                       if b.get("country") in config.REGIONS[reg.name]]
+                while waiting and reg.email_short and not email_time_up():
+                    check(reg, waiting.pop(0), True)
+            search(lambda r: r.email_short, True, email_time_up)
+        except RuntimeError as e:                      # AI is down: the WhatsApp leads of tonight still count
+            print(f"[find] email part stopped: {config.redact(e)[:120]}")
 
     mins = int((time.time() - started) / 60)
-    found = sum(r.c["email"] + r.c["whatsapp"] for r in regions)
-    wa = sum(r.c["whatsapp"] for r in regions)
+    found = sum(r.c["whatsapp"] for r in regions)
+    emails = sum(r.c["email"] for r in regions)
     short = [r for r in regions if r.short]
     # 25 Dec 2026: "nothing new" is not a crash. The sources answered, but every business was checked before.
     ran_dry = bool(total_need) and checked == 0 and any(r.listed for r in regions)
     result = "Done" if not short else ("Partial" if found or ran_dry else "Failed")
-    notes = f"{found}/{total_need} leads queued ({wa} WhatsApp) in {mins} min, {checked} businesses checked. " + \
+    notes = f"{found}/{total_need} WhatsApp leads and {emails} email leads queued in {mins} min, {checked} businesses checked. " + \
         " | ".join(r.summary() for r in regions)
     if ran_dry:
         notes = f"{RAN_DRY}: add cities to config.CITIES. " + notes
     if out_of_time() and short:
         notes += " Stopped at the time/check limit."
-        if config.WHATSAPP_ONLY and not limit and round_no + 1 < config.FIND_MAX_ROUNDS:
+        if not limit and round_no + 1 < config.FIND_MAX_ROUNDS:
             # keep going: find.yml starts round N+1 right away (same night, next directory pages)
             with open(CONTINUE_FILE, "w") as f:
                 f.write(f"{round_no + 1} {night}")

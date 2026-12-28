@@ -1,0 +1,244 @@
+"""Cold email, on again since 28 Dec 2026: 20 a day, only businesses without WhatsApp, nobody twice."""
+import datetime as dt
+from email.message import EmailMessage
+
+import pytest
+
+from pipeline import config, find, messages, notion, notify, replies, scrape, send
+
+TODAY = dt.date(2026, 12, 29)
+
+
+def lead(id, channel="Email", status="Queued", country="UK", touches=0, **kw):
+    def rt(v):
+        return {"type": "rich_text", "rich_text": [{"plain_text": v}] if v else []}
+    p = {"Business": {"type": "title", "title": [{"plain_text": kw.get("name", f"Studio {id}")}]},
+         "Channel": {"type": "select", "select": {"name": channel}},
+         "Status": {"type": "select", "select": {"name": status}},
+         "Country": {"type": "select", "select": {"name": country}},
+         "Niche": {"type": "select", "select": {"name": "Interior Design"}},
+         "Touches": {"type": "number", "number": touches}, "Fit score": {"type": "number", "number": kw.get("fit", 8)},
+         "Email": {"type": "email", "email": kw.get("email", f"hi@{id}.co.uk")},
+         "Website": {"type": "url", "url": kw.get("site", f"https://{id}.co.uk")},
+         "WhatsApp": {"type": "phone_number", "phone_number": kw.get("wa")},
+         "Subject": rt("S"), "Message": rt(kw.get("message", "Hi there,\n\nSaw the loft.\n\nAsk")),
+         "Fit notes": rt(kw.get("notes", "")), "First name": rt(""), "City": rt("Leeds"), "Conversation": rt("")}
+    for name in ("Last touch", "Date contacted", "Date found"):
+        v = kw.get(name.replace(" ", "_"))
+        p[name] = {"type": "date", "date": {"start": v} if v else None}
+    return {"id": id, "properties": p}
+
+
+def test_twenty_a_day_then_twenty_more_each_week_up_to_sixty():
+    caps = [config.email_cap(dt.date(2026, 12, 28) + dt.timedelta(days=d)) for d in (0, 3, 4, 5, 7, 14, 21, 200)]
+    assert caps == [20, 20, 0, 0, 40, 60, 60, 60]             # 1 January and the weekend: none
+    assert config.email_cap(dt.date(2026, 12, 27)) == 0
+    assert config.FOLLOWUP_GAP_DAYS[2] < config.FOLLOWUP_MAX_AGE_DAYS
+
+
+def test_places_nobody_used_move_to_later_regions_and_the_total_holds():
+    sent = dict.fromkeys(config.REGIONS, 0)
+    for region, can in (("australia", 99), ("uae", 0), ("uk", 99), ("na", 99)):
+        sent[region] = min(can, send.allowance(region, 20, sent))
+        assert region == "uae" or send.allowance(region, 20, sent) == 0    # a catch-up start sends nothing more
+    assert sent == {"australia": 5, "uae": 0, "uk": 8, "na": 7} and set(config.EMAIL_ORDER) == set(config.REGIONS)
+
+
+def test_nobody_on_whatsapp_or_who_said_no_gets_an_email():
+    waiting = [lead("a"), lead("b"), lead("c"), lead("d", email="boss@gmail.com")]
+    others = [lead("w", "WhatsApp", site="https://www.a.co.uk", email=None, wa="+447700900123"),
+              lead("n", status="Not interested", site="https://other.com", email="sales@b.co.uk"),
+              lead("x", "WhatsApp", "Contacted", email="someone@gmail.com", site="https://facebook.com/x")]
+    taken = send.off_limits(waiting + others)
+    assert [p["id"] for p in waiting if send.is_taken(p, taken)] == ["a", "b"]
+
+
+def test_old_conversations_from_november_are_left_alone():
+    due = lambda last: send._due(lead("a", touches=1, Last_touch=last), 2, TODAY)  # noqa: E731
+    assert due("2026-12-26") and not due("2026-12-28") and not due("2026-12-03") and not due(None)
+
+
+def _night(monkeypatch, leads, hour=10, numbers=(), fail=None):
+    """One send run for the UK; returns (addresses emailed, {lead id: merged updates}, runs logged)."""
+    mails, updates, runs = [], {}, []
+
+    class Clock(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 29, hour, 0, tzinfo=tz)
+
+    def mail(self, to, *a, **k):
+        assert updates, "Notion is updated before the email leaves"
+        if fail:
+            raise fail
+        mails.append(to)
+    monkeypatch.setattr(send.dt, "datetime", Clock)
+    monkeypatch.setattr(send.notion, "query", lambda db, f=None: [] if f else leads)
+    monkeypatch.setattr(send.notion, "update_page", lambda i, p: updates.setdefault(i, {}).update(p))
+    monkeypatch.setattr(send.notion, "log_run", lambda *a: runs.append(a))
+    monkeypatch.setattr(send.Mailer, "send", mail)
+    monkeypatch.setattr(send.SentFolder, "first_message_id", lambda *a: None)
+    monkeypatch.setattr(send, "has_mail_server", lambda a: True)
+    monkeypatch.setattr(send.scrape, "deep_whatsapp", lambda site, country: list(numbers))
+    monkeypatch.setattr(send.time, "sleep", lambda s: None)
+    send.run("uk")
+    return mails, updates, runs
+
+
+def test_run_sends_best_first_and_keeps_to_the_share(monkeypatch):
+    leads = [lead(f"q{i}", fit=i % 10) for i in range(12)] + [lead("f", status="Contacted", touches=1, Last_touch="2026-12-24")]
+    mails, updates, runs = _night(monkeypatch, leads)
+    assert mails[0] == "hi@f.co.uk" and mails[1] == "hi@q9.co.uk" and len(mails) == 10    # (20 - 0) / 2 regions left
+    assert updates["f"]["Touches"] == {"number": 2} and updates["q9"]["Status"]["select"]["name"] == "Contacted"
+    assert runs[0][3] == 10 and runs[0][4] == "Done"
+
+
+def test_nothing_goes_out_at_night(monkeypatch):
+    assert _night(monkeypatch, [lead("a")], hour=6) == ([], {}, [])
+
+
+def test_number_found_at_the_last_minute_means_whatsapp_not_email(monkeypatch):
+    mails, updates, _ = _night(monkeypatch, [lead("a")], numbers=["447700900123"])
+    assert not mails and updates["a"]["Channel"]["select"]["name"] == "WhatsApp"
+    assert "Saw the loft." in updates["a"]["Message"]["rich_text"][0]["text"]["content"]
+
+
+def test_failed_email_goes_back_to_the_queue(monkeypatch):
+    _, updates, runs = _night(monkeypatch, [lead("a")], fail=ValueError("x"))
+    assert updates["a"]["Status"]["select"]["name"] == "Queued" and updates["a"]["Touches"] == {"number": 0}
+    assert runs[0][4] == "Partial"
+
+
+def test_many_bounces_stop_the_run(monkeypatch):
+    old = [lead(f"s{i}", status="Bounced" if i < 3 else "Contacted", touches=1, Date_contacted="2026-12-28",
+                Last_touch="2026-12-28") for i in range(20)]
+    mails, _, runs = _night(monkeypatch, old + [lead("a")])
+    assert not mails and runs[0][5].startswith(send.PAUSED)
+
+
+def test_number_not_on_whatsapp_moves_the_lead_to_email():
+    f = messages.fields("Arc", "", "Interior Design", "Leeds", "Saw the mews house.")
+    dead = lead("a", "WhatsApp", "Dead", message=messages.whatsapp(f))
+    assert send.not_on_whatsapp(dead) and messages.from_whatsapp(messages.whatsapp(f)) == "Saw the mews house."
+    assert not send.not_on_whatsapp(lead("b", "WhatsApp", "Dead", touches=1))          # was messaged, never answered
+    assert not send.not_on_whatsapp(lead("c", "WhatsApp", "Dead", email=None))
+
+
+@pytest.mark.parametrize("old", ["Most interior design firms I look at post great work as still photos.",
+                                 "I run Monetize Studio. We shoot those tours."])
+def test_queued_leads_with_an_old_email_get_the_short_one(old):
+    body = f"Hi Sam,\n\nSaw the loft.\n\n{old}\n\nAzeem Danish\nMonetize Studio"
+    subject, new = messages.refresh_first("Arc's project videos", body, "Arc", "Sam", "Interior Design", "London")
+    assert new.startswith("Hi Sam,\n\nSaw the loft.\n\nI make videos for interior designers.") and subject == "Arc's projects"
+    assert len(new.split()) < 60 and messages.refresh_first(subject, new, "Arc", "Sam", "Interior Design", "x") == (subject, new)
+
+
+def test_thorough_search_looks_in_buttons_contact_pages_and_link_in_bio(monkeypatch):
+    pages = {"https://a.co.uk": '<a href="/meet-us">Our team</a><a href="https://linktr.ee/arc">Links</a>',
+             "https://a.co.uk/meet-us": "<p>Office 020 7946 0958</p>",
+             "https://linktr.ee/arc": '<a href="https://api.whatsapp.com/send?text=Hi&amp;phone=447700900123">Chat</a>'}
+    monkeypatch.setattr(scrape, "_page", lambda url: pages.get(url, ""))
+    assert scrape.deep_whatsapp("https://a.co.uk", "UK") == ["447700900123"]
+    assert scrape.whatsapp_in('<script>{"whatsapp_number":"+44 7700 900123"}</script>', "UK") == ["447700900123"]
+    assert scrape.whatsapp_in('{"telephone":"07700 900123"}', "UK") == ["447700900123"]
+    assert scrape.whatsapp_in('<a href="tel:+13105550123">Call</a>', "US") == []        # a US number is only a guess
+    assert scrape.whatsapp_in('<a href="https://wa.me/13105550123">x</a>', "US") == ["13105550123"]
+
+
+def _find(monkeypatch, contacts, deep=()):
+    created, logged = [], []
+    monkeypatch.setattr(notion, "lead_exists", lambda w, e: False)
+    monkeypatch.setattr(notion, "log_checked", lambda l, result, reason="", *a, **k: logged.append(reason))
+    monkeypatch.setattr(notion, "create_lead", created.append)
+    monkeypatch.setattr(find.ai, "qualify", lambda *a: {"fit_score": 8, "observation": "Saw it."})
+    monkeypatch.setattr(find.ai, "verdict", lambda res: ("Qualified", "fit"))
+    monkeypatch.setattr(scrape, "fetch_site", lambda *a: {"text": "x" * 500, **contacts})
+    monkeypatch.setattr(scrape, "deep_whatsapp", lambda *a: list(deep))
+    return created, logged
+
+
+BIZ = {"name": "Arc", "website": "https://arc.com", "niche": "Architecture", "osm_email": "", "osm_whatsapp": []}
+
+
+def test_email_only_business_waits_until_whatsapp_is_done(monkeypatch):
+    created, logged = _find(monkeypatch, {"emails": ["hi@arc.com"], "whatsapp": []})
+    reg, seen = find.Region("uk", 5, 5), set()
+    find.check_one(reg, "UK", "Leeds", BIZ, seen)
+    assert not created and logged[0].startswith(find.EMAIL_ONLY) and reg.short == 5
+    find.check_one(reg, *reg.aside[0], seen, email_part=True)
+    assert created[0]["Channel"]["select"]["name"] == "Email" and (reg.short, reg.email_short) == (5, 4)
+
+
+def test_thorough_search_sends_the_lead_to_whatsapp_instead(monkeypatch):
+    created, _ = _find(monkeypatch, {"emails": ["hi@arc.com"], "whatsapp": []}, deep=["447700900123"])
+    find.check_one(find.Region("uk", 0, 5), "UK", "Leeds", BIZ, set(), email_part=True)
+    assert created[0]["Channel"]["select"]["name"] == "WhatsApp"
+
+
+def test_us_office_number_is_whatsapp_first_and_email_later(monkeypatch):
+    for email_part, channel in ((False, "WhatsApp"), (True, "Email")):
+        created, _ = _find(monkeypatch, {"emails": ["hi@arc.com"], "whatsapp": ["13105550123"]})
+        find.check_one(find.Region("na", 5, 5), "US", "Austin", BIZ, set(), email_part)
+        assert created[0]["Channel"]["select"]["name"] == channel
+
+
+def test_email_only_businesses_from_december_are_the_stock(monkeypatch):
+    def row(site, result, reason=""):
+        return {"properties": {"Website": {"type": "url", "url": site}, "Business": {"type": "title", "title": []},
+                               "Result": {"type": "select", "select": {"name": result}},
+                               "Reason": {"type": "rich_text", "rich_text": [{"plain_text": reason}]}}}
+    old = "Email only, no WhatsApp mobile (WhatsApp-only outreach since 4 Dec 2026)"
+    monkeypatch.setattr(notion, "query", lambda db, f=None: [
+        row("https://a.com", "Too small"), row("https://b.com", "AI error"), row("https://c.com", "No contact", old),
+        row("https://d.com", "No contact", old), row("https://d.com", "Qualified")])
+    seen, stock = find.checked_before()
+    assert seen == {"https://a.com", "https://c.com", "https://d.com"} and [b["website"] for b in stock] == ["https://c.com"]
+
+
+def test_whole_night_fills_email_after_whatsapp_and_survives_dry_cities(monkeypatch):
+    created, _ = _find(monkeypatch, {"emails": ["hi@arc.com"], "whatsapp": []})
+    runs = []
+    monkeypatch.setattr(config, "SOURCES", ["map"])
+    monkeypatch.setattr(find, "queued_ready", lambda region, channel: 0 if channel == "WhatsApp" else 28)
+    monkeypatch.setattr(find, "checked_before", lambda: (set(), []))
+    monkeypatch.setattr(find.scrape, "overpass_businesses", lambda *a: [{**BIZ, "niche": "Architecture"}])
+    monkeypatch.setattr(notion, "log_run", lambda *a: runs.append(a))
+    find.run(only="uk")
+    assert len(created) == 1 and "0/30 WhatsApp leads and 1 email leads" in runs[0][5]
+
+
+def _reply(monkeypatch, intent, date, draft="Thanks.\n\nhttps://calendly.com/x/30min\n"):
+    updates, alerts, sent = {}, [], []
+    monkeypatch.setattr(replies, "BOOKING_LINK", "https://calendly.com/x/30min")
+    monkeypatch.setattr(replies, "ready", lambda body, allowed=None: (body, []))
+    monkeypatch.setattr(replies.notion, "update_page", lambda i, p: updates.update(p))
+    monkeypatch.setattr(replies.notify, "alert", lambda *a: alerts.append(a))
+    monkeypatch.setattr(replies, "send_reply", lambda *a: sent.append(a))
+    monkeypatch.setattr(replies, "save_draft", lambda *a: None)
+    monkeypatch.setattr(replies, "classify", lambda *a: {"intent": intent, "summary": "They wrote back", "draft": draft})
+    msg = EmailMessage()
+    msg["Subject"], msg["Message-ID"], msg["Date"] = "Re: Arc's projects", "<1@x>", date
+    replies.handle_reply(None, lead("a", status="Contacted", touches=1), msg, "hi@a.co.uk", "hello there",
+                         {"auto": [], "held": [], "unsub": 0})
+    return updates, alerts, sent
+
+
+def test_replies_are_answered_and_azeem_hears_about_it(monkeypatch):
+    now = dt.datetime.now(dt.timezone.utc).strftime("%a, %d %b %Y %H:%M:%S +0000")
+    updates, alerts, sent = _reply(monkeypatch, "price", now)
+    assert sent and updates["Status"]["select"]["name"] == "Interested" and updates["Date replied"]["date"]
+    assert alerts[0][0] == "Interested lead" and "I gave no number" in alerts[0][2]
+    _, alerts, sent = _reply(monkeypatch, "other", now)
+    assert not sent and alerts[0][0] == "Needs you"
+
+
+def test_weeks_old_reply_gets_no_stock_answer(monkeypatch):
+    updates, alerts, sent = _reply(monkeypatch, "wants_audit", "Wed, 09 Dec 2020 10:00:00 +0000")
+    assert not sent and not alerts and updates["Status"]["select"]["name"] == "Replied"
+
+
+def test_same_alert_is_not_repeated(monkeypatch):
+    from pipeline import alert
+    monkeypatch.setattr(notify.notion, "query", lambda *a: [1])
+    monkeypatch.setattr(alert, "post", lambda *a: pytest.fail("sent twice"))
+    notify.alert("Needs you", "Gmail blocked our emails", "x")

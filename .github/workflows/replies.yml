@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "15 */2 * * *"   # every 2 hours
   workflow_dispatch:
+    inputs:
+      days:
+        description: "Read the last N days of the inbox (blank = 3). Replies older than 3 days are only logged"
+        required: false
+        default: "3"
 
 concurrency:
   group: check-replies
@@ -20,6 +25,7 @@ jobs:
       NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       BOOKING_LINK: ${{ secrets.BOOKING_LINK }}
+      DAYS: ${{ github.event.inputs.days || '3' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,4 +34,4 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - name: Check Gmail for replies and bounces
-        run: python -m pipeline.replies
+        run: python -m pipeline.replies --days "$DAYS"
