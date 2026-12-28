@@ -338,3 +338,11 @@ def test_three_follow_ups_then_the_lead_is_dropped(monkeypatch):
     mails, updates, _ = _night(monkeypatch, leads)
     assert mails == ["hi@a.co.uk"] and updates["a"]["Touches"] == {"number": 4}
     assert updates["b"]["Status"]["select"]["name"] == "Dead" and "c" not in updates and "w" not in updates
+
+
+def test_waiting_whatsapp_leads_count_even_with_an_old_outreach_day(monkeypatch):
+    asked = []
+    monkeypatch.setattr(find.notion, "query", lambda db, f=None: asked.append(str(f)) or [])
+    find.queued_ready("uk", "WhatsApp")
+    find.queued_ready("uk", "Email")
+    assert "Outreach day" not in asked[0] and "Outreach day" in asked[1]
