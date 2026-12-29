@@ -101,6 +101,7 @@ SEND_WAIT_HOURS = 3.5                     # an automatic start waits this long f
 FOLLOWUP_SHARE = 0.5                      # follow-ups use at most half of a region's places
 FOLLOWUP_MAX_AGE_DAYS = 14                # older conversations are left alone (~650 people from Nov/early Dec)
 MAX_BOUNCE_SHARE = 0.05                   # stop if more than this share of the last 7 days' first emails bounced
+BOUNCE_MIN = 3                            # ... and at least this many bounced: 2 of 25 says little (29 Dec 2026)
 BOUNCE_MIN_SENT = 20                      # ... once at least this many went out
 
 

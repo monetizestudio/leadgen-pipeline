@@ -115,6 +115,8 @@ def test_many_bounces_stop_the_run(monkeypatch):
                 Last_touch="2026-12-28") for i in range(20)]
     mails, _, runs = _night(monkeypatch, old + [lead("a")])
     assert not mails and runs[0][5].startswith(send.PAUSED)
+    old[0] = lead("s0", status="Contacted", touches=1, Date_contacted="2026-12-28", Last_touch="2026-12-28")
+    assert _night(monkeypatch, old + [lead("a")])[0]          # 2 of 20 is no pattern yet
 
 
 def test_number_not_on_whatsapp_moves_the_lead_to_email():
