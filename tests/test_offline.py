@@ -614,7 +614,7 @@ def test_uae_listing_without_website_but_mobile_is_kept():
 
 def _stub_find(monkeypatch, logged, created):
     from pipeline import notion
-    monkeypatch.setattr(notion, "lead_exists", lambda w, e: False)
+    monkeypatch.setattr(notion, "lead_exists", lambda *a: False)
     monkeypatch.setattr(notion, "log_checked", lambda lead, result, reason="", *a, **k: logged.append((result, reason)))
     monkeypatch.setattr(notion, "create_lead", lambda props: created.append(props))
     monkeypatch.setattr(ai, "qualify", lambda lead, text: {"fit_score": 8, "fit_notes": "ok", "first_name": "",
@@ -692,7 +692,7 @@ def _run_find(monkeypatch, search):
     monkeypatch.setattr(config, "EMAIL_ON", False)
     monkeypatch.setattr(config, "SOURCES", ["map"])
     monkeypatch.setattr(find, "queued_ready", lambda *a: 0)
-    monkeypatch.setattr(find, "checked_before", lambda: ({"https://arc.com"}, []))
+    monkeypatch.setattr(find, "checked_before", lambda *a: ({"https://arc.com"}, []))
     monkeypatch.setattr(find.scrape, "overpass_businesses", search)
     monkeypatch.setattr(find.notion, "log_run", lambda *a: logged.append(a))
     return logged

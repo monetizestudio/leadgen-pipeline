@@ -66,6 +66,7 @@ def wa_queue_per_region(day):
 
 # Azeem, 28 Dec 2026: finish the people already waiting before new ones are searched ("finish both lists first").
 # While more than this many foreign WhatsApp leads wait in total, the night adds none and only looks for email leads.
+# A business with a WhatsApp number that turns up in the email search is left for after the pause (find.WA_LATER).
 WA_PAUSE_SEARCH_ABOVE = 0
 
 
