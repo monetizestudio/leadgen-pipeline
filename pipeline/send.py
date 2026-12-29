@@ -360,7 +360,8 @@ def run(region, max_new=None):
         print(f"{region}: today's emails are already sent")
         return
     recent, share = bounce_share(leads, today)
-    if recent >= config.BOUNCE_MIN_SENT and share > config.MAX_BOUNCE_SHARE:
+    if (recent >= config.BOUNCE_MIN_SENT and share > config.MAX_BOUNCE_SHARE
+            and round(share * recent) >= config.BOUNCE_MIN):
         notion.log_run(f"Send {region} {today}", "Directories send", room, 0, "Failed",
                        f"{PAUSED}: too many bounced ({share:.0%} of {recent} in 7 days). Check the queued addresses.")
         print(f"{region}: paused, too many bounces")
