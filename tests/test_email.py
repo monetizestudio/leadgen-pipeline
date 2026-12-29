@@ -324,42 +324,17 @@ def test_no_whatsapp_search_while_many_are_waiting(monkeypatch):
     assert not created and runs[0][4] == "Done" and runs[0][5].startswith("No WhatsApp search tonight: 104")
 
 
-def test_email_search_adds_no_whatsapp_leads_during_the_pause(monkeypatch):
-    def night(contacts, biz=BIZ, score=8, deep=()):
-        created, logged = _find(monkeypatch, contacts, deep=deep, score=score)
-        reg = find.Region("uae", 0, 5)
-        reg.wa_paused = True
-        find.check_one(reg, "UAE", "Dubai", dict(biz), set(), email_part=True)
-        return [p["Channel"]["select"]["name"] for p in created], logged, reg.c.get("wa_later", 0)
-    listing = {**BIZ, "profile_text": "x" * 500, "osm_whatsapp": ["971501234567"]}
-    assert night({"emails": [], "whatsapp": []}, listing) == ([], [], 1)                       # directory page: not logged
-    for contacts, deep in (({"emails": [], "whatsapp": ["971501234567"]}, ()),
-                           ({"emails": ["hi@arc.com"], "whatsapp": ["971501234567"]}, ()),
-                           ({"emails": ["hi@arc.com"], "whatsapp": []}, ("971501234567",))):   # thorough search found it
-        created, logged, later = night(contacts, deep=deep)
-        assert not created and later == 1 and logged[0].startswith(find.WA_LATER)
-    assert night({"emails": ["hi@arc.com"], "whatsapp": []})[0] == ["Email"]                   # email leads go on
-    assert night({"emails": ["hi@arc.com"], "whatsapp": ["971501234567"]}, score=5)[0] == ["Email"]
-
-
-def test_a_whole_paused_night_saves_no_whatsapp_lead(monkeypatch):
+def test_a_paused_night_saves_the_whatsapp_businesses_the_email_search_finds(monkeypatch):
     created, _ = _find(monkeypatch, {"emails": ["hi@arc.com"], "whatsapp": ["447700900123"]})
     monkeypatch.setattr(config, "SOURCES", ["map"])
     monkeypatch.setattr(find, "queued_ready", lambda region, channel: 30 if channel == "WhatsApp" else 0)
-    monkeypatch.setattr(find, "checked_before", lambda *a: (set(), []))
+    monkeypatch.setattr(find, "checked_before", lambda: (set(), []))
     monkeypatch.setattr(find.scrape, "overpass_businesses", lambda *a: [{**BIZ, "niche": "Architecture"}])
     runs = []
     monkeypatch.setattr(notion, "log_run", lambda *a: runs.append(a))
     find.run(only="uk")
-    assert not created and "left for after the pause 1" in runs[0][5]
-
-
-def test_businesses_left_during_the_pause_come_back_after_it(monkeypatch):
-    row = {"properties": {"Website": {"type": "url", "url": "https://a.com"}, "Business": {"type": "title", "title": []},
-                          "Result": {"type": "select", "select": {"name": "No contact"}},
-                          "Reason": {"type": "rich_text", "rich_text": [{"plain_text": find.WA_LATER + ", no email"}]}}}
-    monkeypatch.setattr(notion, "query", lambda db, f=None: [row])
-    assert find.checked_before(True) == ({"https://a.com"}, []) and find.checked_before() == (set(), [])
+    assert [p["Channel"]["select"]["name"] for p in created] == ["WhatsApp"]      # saved once, never as an email lead
+    assert created[0]["Status"]["select"]["name"] == "Queued" and "came across 1 good" in runs[0][5]
 
 
 def test_a_number_already_in_leads_is_a_duplicate(monkeypatch):
