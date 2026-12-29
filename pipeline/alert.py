@@ -33,6 +33,7 @@ KINDS = {
     "Interested lead": (LOUD, "green_circle", "A lead sounds interested", "Open Leads in Notion to see who."),
     "WhatsApp report": (SILENT, "white_check_mark", "WhatsApp done", "The numbers are in Notion."),
     "LinkedIn report": (SILENT, "white_check_mark", "LinkedIn done", "The numbers are in Notion."),
+    "Emails sent": (SILENT, "email", "Emails sent", "The numbers are in Notion."),
     "Daily report": (SILENT, "bar_chart", "Today's report", "The numbers are in Notion."),
 }
 NAMES_PEOPLE = {"Needs you", "LinkedIn number", "Meeting booked", "Interested lead", "WhatsApp report"}

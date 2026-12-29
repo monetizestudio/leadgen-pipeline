@@ -13,7 +13,7 @@ def row(kind, title, message, test=False, created="1"):
 
 def test_only_reports_are_silent():
     silent = {k for k in alert.KINDS if alert.body(k)["priority"] == alert.SILENT}
-    assert silent == {"WhatsApp report", "LinkedIn report", "Daily report"}
+    assert silent == {"WhatsApp report", "LinkedIn report", "Emails sent", "Daily report"}
 
 
 def test_no_lead_details_on_the_public_channel(monkeypatch):

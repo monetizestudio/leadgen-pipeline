@@ -40,4 +40,5 @@ jobs:
           for n in $(seq "$ROUNDS"); do
             [ "$n" -gt 1 ] && sleep 2h
             python -m pipeline.replies --days "$DAYS"
+            python -m pipeline.email_report
           done
