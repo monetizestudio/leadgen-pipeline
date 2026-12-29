@@ -90,12 +90,15 @@ def private_channel():
 
 
 # ---------- leads ----------
-def lead_exists(website, email):
+def lead_exists(website, email, whatsapp=()):
+    """True when this website, email or WhatsApp number is already in Leads. The number check is from 29 Dec 2026:
+    the UAE directory lists one business several times, each with its own page address."""
     ors = []
     if website:
         ors.append({"property": "Website", "url": {"equals": website}})
     if email:
         ors.append({"property": "Email", "email": {"equals": email}})
+    ors += [{"property": "WhatsApp", "phone_number": {"equals": "+" + n}} for n in whatsapp]
     if not ors:
         return False
     return bool(query(config.LEADS_DB, {"or": ors}))
