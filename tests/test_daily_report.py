@@ -60,7 +60,7 @@ def test_report_text(monkeypatch):
     assert dr.build(DAY, private=True) == (
         "WhatsApp sent: 3 (Pakistan 2, UAE 1)\nFailed: 1 (UAE 1)\nReplies: 1\nNew leads found: 1 (UK 1)\n"
         "Emails sent: 12, 1 reply\nLinkedIn: 15 invites, 2 accepted\nWaiting for your reply: 2 (Ali, Shoe Co, Sana)\n\n"
-        "Tomorrow: up to 20 new people, 10 follow-ups")
+        "Tomorrow: no WhatsApp")
     assert "Sana" not in dr.build(DAY) and "Waiting for your reply: 2" in dr.build(DAY)
 
 
@@ -79,10 +79,18 @@ def test_search_that_ran_out_of_businesses_is_not_called_a_failure():
 
 
 def test_plan():
-    plan = lambda *d: config.whatsapp_plan(dt.date(*d))  # noqa: E731
-    assert plan(2026, 12, 31) == "up to 20 new people" and plan(2027, 1, 4) == "up to 35 new people"
-    assert plan(2027, 1, 8) == "up to 35 new people" and plan(2027, 2, 1) == "up to 50 new people"
-    assert plan(2027, 1, 1) == "" and plan(2027, 1, 2) == ""
+    line = lambda d, due: dr.tomorrow_line(dt.date(2027, 1, d), due)  # noqa: E731
+    assert line(2, 5) == line(5, 0) == line(7, 9) == line(9, 5) == "Tomorrow: 50 new people"
+    assert line(4, 12) == line(6, 12) == line(8, 12) == "Tomorrow: 12 WhatsApp follow-ups"
+    assert line(4, 500) == f"Tomorrow: {config.WA_FOLLOW_UPS_MAX} WhatsApp follow-ups"
+    assert line(4, 0) == line(3, 12) == line(1, 12) == "Tomorrow: no WhatsApp"
+
+
+def test_linkedin_days_off_have_no_line():
+    saturday, sunday = dt.date(2027, 1, 2), dt.date(2027, 1, 3)
+    assert dr.linkedin_line([], saturday) == "LinkedIn: didn't run" and dr.linkedin_line([], sunday) == ""
+    two = [page(Channel="LinkedIn", Result="Done", Notes=f"Invites {n}, new accepts 2. Week total 70") for n in (35, 34)]
+    assert dr.linkedin_line(two, saturday) == "LinkedIn: 69 invites, 4 accepted"
 
 
 def test_start_times():
