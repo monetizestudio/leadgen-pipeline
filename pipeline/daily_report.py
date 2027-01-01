@@ -148,7 +148,7 @@ def tomorrow_line(day, followups_due):
         return "Tomorrow: no WhatsApp"
     if not followups_due:
         return f"Tomorrow: {who}"
-    return f"Tomorrow: {who}, {min(followups_due, 25)} follow-ups"
+    return f"Tomorrow: {who}, {min(followups_due, 42)} follow-ups"
 
 
 def build(day, private=False):

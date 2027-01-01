@@ -82,7 +82,7 @@ def test_plan():
     plan = lambda *d: config.whatsapp_plan(dt.date(*d))  # noqa: E731
     assert plan(2027, 1, 5) == plan(2027, 1, 7) == plan(2027, 1, 9) == "50 new people"
     assert not any(plan(2027, 1, d) for d in (1, 2, 3, 4, 6, 8, 10))
-    assert dr.tomorrow_line(dt.date(2027, 1, 5), 42) == "Tomorrow: 50 new people, 25 follow-ups"
+    assert dr.tomorrow_line(dt.date(2027, 1, 5), 60) == "Tomorrow: 50 new people, 42 follow-ups"
 
 
 def test_linkedin_days_off_have_no_line():
