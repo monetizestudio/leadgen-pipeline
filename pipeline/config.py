@@ -42,9 +42,9 @@ def chrome_day(day):
 # ---------- WhatsApp run plan (only for the "Tomorrow" line of the 9 PM report) ----------
 # The rules themselves are in the project file whatsapp/weekday-run/weekday-whatsapp-run.md. Change both together.
 def whatsapp_plan(day):
-    """New people planned for this Karachi day, or "" when there is no run. Since 5 Jan 2027: about 12 on each
-    Chrome day (break before that)."""
-    return "about 12 new people" if day >= dt.date(2027, 1, 4) and chrome_day(day) else ""
+    """New people planned for this Karachi day, or "" when there is no run. Since 5 Jan 2027: 50 on each Chrome
+    day, 25 from each of the two numbers (Azeem, 1 Jan 2027; break before that)."""
+    return "50 new people" if day >= dt.date(2027, 1, 4) and chrome_day(day) else ""
 
 # ---------- Cold email (Azeem, 28 Dec 2026: "cold email start again because only WhatsApp is a very small rate") ----------
 # Off from 4 to 28 December. WhatsApp stays first: the best brands go there. Email is only for good brands where a
