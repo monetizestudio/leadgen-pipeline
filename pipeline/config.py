@@ -32,7 +32,7 @@ INSTAGRAM = "https://instagram.com/monetize.studio"
 ALERTS_DB = "4403ff41f39f8186bbc0e7bbe2f4c5bf"    # every alert sent to Azeem's phone (pipeline/alert.py)
 
 # ---------- Chrome days (Azeem, 1 Jan 2027: LinkedIn and WhatsApp on 3 days a week, same weekly amount) ----------
-CHROME_DAYS = (0, 2, 4)        # Monday, Wednesday, Friday
+CHROME_DAYS = (1, 3, 5)        # Tuesday, Thursday, Saturday, before 5 PM (Azeem chose the days)
 
 
 def chrome_day(day):
@@ -42,7 +42,7 @@ def chrome_day(day):
 # ---------- WhatsApp run plan (only for the "Tomorrow" line of the 9 PM report) ----------
 # The rules themselves are in the project file whatsapp/weekday-run/weekday-whatsapp-run.md. Change both together.
 def whatsapp_plan(day):
-    """New people planned for this Karachi day, or "" when there is no run. Since 4 Jan 2027: about 12 on each
+    """New people planned for this Karachi day, or "" when there is no run. Since 5 Jan 2027: about 12 on each
     Chrome day (break before that)."""
     return "about 12 new people" if day >= dt.date(2027, 1, 4) and chrome_day(day) else ""
 

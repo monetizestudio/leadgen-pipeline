@@ -102,7 +102,7 @@ def search_note(runs):
 
 
 def linkedin_line(runs, day):
-    if not runs:                                        # Tue, Thu and weekends are days off: no line
+    if not runs:                                        # a day without Chrome work: no line
         return "LinkedIn: didn't run" if config.chrome_day(day) else ""
     all_notes = [notion.read(r, "Notes") or "" for r in runs]
     notes = " ".join(all_notes)

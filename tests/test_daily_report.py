@@ -80,16 +80,16 @@ def test_search_that_ran_out_of_businesses_is_not_called_a_failure():
 
 def test_plan():
     plan = lambda *d: config.whatsapp_plan(dt.date(*d))  # noqa: E731
-    assert plan(2027, 1, 4) == plan(2027, 1, 6) == plan(2027, 1, 8) == "about 12 new people"
-    assert not any(plan(2027, 1, d) for d in (1, 2, 3, 5, 7, 9, 10))
-    assert dr.tomorrow_line(dt.date(2027, 1, 4), 42) == "Tomorrow: about 12 new people, 25 follow-ups"
+    assert plan(2027, 1, 5) == plan(2027, 1, 7) == plan(2027, 1, 9) == "about 12 new people"
+    assert not any(plan(2027, 1, d) for d in (1, 2, 3, 4, 6, 8, 10))
+    assert dr.tomorrow_line(dt.date(2027, 1, 5), 42) == "Tomorrow: about 12 new people, 25 follow-ups"
 
 
 def test_linkedin_days_off_have_no_line():
-    monday, tuesday = dt.date(2027, 1, 4), dt.date(2027, 1, 5)
-    assert dr.linkedin_line([], monday) == "LinkedIn: didn't run" and dr.linkedin_line([], tuesday) == ""
+    saturday, sunday = dt.date(2027, 1, 2), dt.date(2027, 1, 3)
+    assert dr.linkedin_line([], saturday) == "LinkedIn: didn't run" and dr.linkedin_line([], sunday) == ""
     two = [page(Channel="LinkedIn", Result="Done", Notes=f"Invites {n}, new accepts 2. Week total 70") for n in (35, 34)]
-    assert dr.linkedin_line(two, monday) == "LinkedIn: 69 invites, 4 accepted"
+    assert dr.linkedin_line(two, saturday) == "LinkedIn: 69 invites, 4 accepted"
 
 
 def test_start_times():
