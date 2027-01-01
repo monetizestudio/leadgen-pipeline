@@ -101,9 +101,9 @@ def search_note(runs):
     return " (the search failed)" if all(r == "Failed" for r in results) else ""
 
 
-def linkedin_line(runs):
-    if not runs:
-        return "LinkedIn: didn't run"
+def linkedin_line(runs, day):
+    if not runs:                                        # Tue, Thu and weekends are days off: no line
+        return "LinkedIn: didn't run" if config.chrome_day(day) else ""
     all_notes = [notion.read(r, "Notes") or "" for r in runs]
     notes = " ".join(all_notes)
     if all(notion.read(r, "Result") == "Failed" for r in runs):
@@ -148,7 +148,7 @@ def tomorrow_line(day, followups_due):
         return "Tomorrow: no WhatsApp"
     if not followups_due:
         return f"Tomorrow: {who}"
-    return f"Tomorrow: {who}, {min(followups_due, 10)} follow-ups"
+    return f"Tomorrow: {who}, {min(followups_due, 25)} follow-ups"
 
 
 def build(day, private=False):
@@ -175,7 +175,7 @@ def build(day, private=False):
     lines += [f"Replies: {len(replied)}",
               f"New leads found: {line(found)}" + ("" if found else search_note(by_channel["Directories find"])),
               email_line(by_channel["Directories send"], len(email_replies)),
-              linkedin_line(by_channel["LinkedIn"])]
+              linkedin_line(by_channel["LinkedIn"], day)]
     lines.append(waiting_line(by_channel["WhatsApp"], private))
     return "\n".join(l for l in lines if l) + "\n\n" + tomorrow_line(tomorrow, len(due))
 
