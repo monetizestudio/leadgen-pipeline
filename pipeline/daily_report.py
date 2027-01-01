@@ -143,12 +143,7 @@ def waiting_line(runs, private):
 
 
 def tomorrow_line(day, followups_due):
-    who = config.whatsapp_plan(day)
-    if not who:
-        return "Tomorrow: no WhatsApp"
-    if not followups_due:
-        return f"Tomorrow: {who}"
-    return f"Tomorrow: {who}, {min(followups_due, 42)} follow-ups"
+    return f"Tomorrow: {config.whatsapp_plan(day, followups_due) or 'no WhatsApp'}"
 
 
 def build(day, private=False):

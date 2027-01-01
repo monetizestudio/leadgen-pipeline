@@ -79,10 +79,11 @@ def test_search_that_ran_out_of_businesses_is_not_called_a_failure():
 
 
 def test_plan():
-    plan = lambda *d: config.whatsapp_plan(dt.date(*d))  # noqa: E731
-    assert plan(2027, 1, 5) == plan(2027, 1, 7) == plan(2027, 1, 9) == "50 new people"
-    assert not any(plan(2027, 1, d) for d in (1, 2, 3, 4, 6, 8, 10))
-    assert dr.tomorrow_line(dt.date(2027, 1, 5), 60) == "Tomorrow: 50 new people, 42 follow-ups"
+    line = lambda d, due: dr.tomorrow_line(dt.date(2027, 1, d), due)  # noqa: E731
+    assert line(2, 5) == line(5, 0) == line(7, 9) == line(9, 5) == "Tomorrow: 50 new people"
+    assert line(4, 12) == line(6, 12) == line(8, 12) == "Tomorrow: 12 WhatsApp follow-ups"
+    assert line(4, 500) == f"Tomorrow: {config.WA_FOLLOW_UPS_MAX} WhatsApp follow-ups"
+    assert line(4, 0) == line(3, 12) == line(1, 12) == "Tomorrow: no WhatsApp"
 
 
 def test_linkedin_days_off_have_no_line():

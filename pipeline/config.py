@@ -31,7 +31,7 @@ WEBSITE = "https://monetizestudio.github.io/"
 INSTAGRAM = "https://instagram.com/monetize.studio"
 ALERTS_DB = "4403ff41f39f8186bbc0e7bbe2f4c5bf"    # every alert sent to Azeem's phone (pipeline/alert.py)
 
-# ---------- Chrome days (Azeem, 1 Jan 2027: LinkedIn and WhatsApp on 3 days a week, same weekly amount) ----------
+# ---------- Chrome days (Azeem, 1 Jan 2027: LinkedIn and new WhatsApp people on 3 days a week) ----------
 CHROME_DAYS = (1, 3, 5)        # Tuesday, Thursday, Saturday, before 5 PM (Azeem chose the days)
 
 
@@ -41,10 +41,21 @@ def chrome_day(day):
 
 # ---------- WhatsApp run plan (only for the "Tomorrow" line of the 9 PM report) ----------
 # The rules themselves are in the project file whatsapp/weekday-run/weekday-whatsapp-run.md. Change both together.
-def whatsapp_plan(day):
-    """New people planned for this Karachi day, or "" when there is no run. Since 5 Jan 2027: 50 on each Chrome
-    day, 25 from each of the two numbers (Azeem, 1 Jan 2027; break before that)."""
-    return "50 new people" if day >= dt.date(2027, 1, 4) and chrome_day(day) else ""
+WA_FOLLOW_UP_DAYS = (0, 2, 4)  # Monday, Wednesday, Friday
+WA_FOLLOW_UPS_MAX = 120        # on one day, both numbers together
+
+
+def whatsapp_plan(day, followups_due):
+    """What WhatsApp does on this Karachi day, or "" for nothing. Azeem, 1 Jan 2027: from 2 January 50 new people (25
+    from each of the two numbers) on Tuesday, Thursday, Saturday; follow-ups on Monday, Wednesday, Friday."""
+    if day < dt.date(2027, 1, 2):
+        return ""
+    if day.weekday() in CHROME_DAYS:
+        return "50 new people"
+    if day.weekday() in WA_FOLLOW_UP_DAYS and followups_due:
+        return f"{min(followups_due, WA_FOLLOW_UPS_MAX)} WhatsApp follow-ups"
+    return ""
+
 
 # ---------- Cold email (Azeem, 28 Dec 2026: "cold email start again because only WhatsApp is a very small rate") ----------
 # Off from 4 to 28 December. WhatsApp stays first: the best brands go there. Email is only for good brands where a
